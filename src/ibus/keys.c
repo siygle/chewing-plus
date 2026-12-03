@@ -19,6 +19,8 @@ enum {
     K_PAGE_UP = 0xff55,
     K_PAGE_DOWN = 0xff56,
     K_END = 0xff57,
+    K_INSERT = 0xff63,
+    K_KP_INSERT = 0xff9e,
     K_KP_ENTER = 0xff8d,
     K_SHIFT_L = 0xffe1,
     K_SHIFT_R = 0xffe2,
@@ -195,6 +197,8 @@ chewing_ibus_decision chewing_ibus_map_key_ex(uint32_t keyval, uint32_t keycode,
         out.event.key = CHEWING_PLUS_KEY_PAGE_DOWN;
     } else if (keyval == K_END) {
         out.event.key = CHEWING_PLUS_KEY_END;
+    } else if (keyval == K_INSERT || keyval == K_KP_INSERT) {
+        out.event.key = CHEWING_PLUS_KEY_INSERT;
     } else if (keyval == ' ') {
         out.event.key = CHEWING_PLUS_KEY_SPACE;
         out.event.ascii = ' ';

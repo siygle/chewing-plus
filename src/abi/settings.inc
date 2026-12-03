@@ -51,6 +51,9 @@ SETTING(live_chars, BOOL, "1",
         "邊打邊列出可能的字")
 SETTING(shift_toggle, BOOL, "0", "Tap Left Shift alone to switch 中/英",
         "左 Shift 切換中／英")
+SETTING(bracket_commit, BOOL, "1",
+        "Commit at an opening bracket (「『（【《“), so pasted text lands inside",
+        "打出開頭括號（「『（【《“）時立即送出，貼上的文字會在括號內")
 SETTING(easy_symbol, BOOL, "0", "Easy symbol (Shift+letter)",
         "簡易符號（Shift＋英文字母）")
 SETTING(voice_translate, BOOL, "0",

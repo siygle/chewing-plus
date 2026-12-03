@@ -1045,6 +1045,135 @@ static void test_adaptive_and_shift_pick(const char *sys) {
     session = saved;
 }
 
+/* Paste while composing commits the composition and leaves the key to the
+ * application, so the pasted text lands after it (「, paste, 」). */
+static int tap_paste(uint32_t key, uint32_t ascii, uint32_t mods) {
+    chewing_plus_key_event ev;
+    int consumed;
+    memset(&ev, 0, sizeof(ev));
+    ev.key = key;
+    ev.ascii = ascii;
+    ev.mods = mods;
+    ev.time_ms = clock_ms;
+    clock_ms += 20;
+    consumed = chewing_plus_key(session, &ev);
+    ev.mods = mods | CHEWING_PLUS_MOD_RELEASE;
+    ev.time_ms = clock_ms;
+    clock_ms += 20;
+    chewing_plus_key(session, &ev);
+    return consumed;
+}
+
+static void test_paste_commits(void) {
+    const char *got;
+    /* Paste on its own: with bracket_commit off, 「 stays composing. */
+    chewing_plus_set_setting(session, "bracket_commit", "0");
+    reset();
+    type_text("[");
+    check(strcmp(preedit(), "「") == 0, "[ composes 「");
+    check(tap_paste(CHEWING_PLUS_KEY_NONE, 'v', CHEWING_PLUS_MOD_CTRL) == 0,
+          "Ctrl+V goes to the application");
+    got = chewing_plus_take_commit(session);
+    check(strcmp(got, "「") == 0, "Ctrl+V commits 「 first");
+    check(preedit()[0] == '\0', "Ctrl+V leaves the buffer empty");
+
+    reset();
+    type_text("su3[");
+    check(tap_paste(CHEWING_PLUS_KEY_NONE, 'V',
+                    CHEWING_PLUS_MOD_CTRL | CHEWING_PLUS_MOD_SHIFT) == 0,
+          "Ctrl+Shift+V goes to the application");
+    check(strcmp(chewing_plus_take_commit(session), "你「") == 0,
+          "Ctrl+Shift+V commits the whole buffer");
+
+    reset();
+    type_text("[");
+    check(tap_paste(CHEWING_PLUS_KEY_INSERT, 0, CHEWING_PLUS_MOD_SHIFT) == 0,
+          "Shift+Insert goes to the application");
+    check(strcmp(chewing_plus_take_commit(session), "「") == 0,
+          "Shift+Insert commits 「 first");
+
+    /* Chinese in the buffer: committed as its default choice. */
+    reset();
+    type_text("su3");
+    check(tap_paste(CHEWING_PLUS_KEY_NONE, 'v', CHEWING_PLUS_MOD_CTRL) == 0 &&
+              strcmp(chewing_plus_take_commit(session), "你") == 0,
+          "Ctrl+V commits Chinese in the buffer");
+
+    /* Empty buffer: nothing committed, key passes through. */
+    reset();
+    check(tap_paste(CHEWING_PLUS_KEY_NONE, 'v', CHEWING_PLUS_MOD_CTRL) == 0 &&
+              chewing_plus_take_commit(session)[0] == '\0',
+          "Ctrl+V on an empty buffer commits nothing");
+
+    /* Plain v is still a Bopomofo key. */
+    reset();
+    check(tap_paste(CHEWING_PLUS_KEY_NONE, 'v', 0) == 1,
+          "v without Ctrl is typed");
+    chewing_plus_set_setting(session, "bracket_commit", "1");
+    reset();
+}
+
+/* An opening bracket at the end of the composition commits it at once, so
+ * the application holds 「 before anything is pasted (any paste path,
+ * including ones that bypass the input method). */
+static void test_bracket_commit(void) {
+    const char *got;
+    check(strcmp(chewing_plus_get_setting(session, "bracket_commit"), "1") == 0,
+          "bracket_commit is on by default");
+
+    reset();
+    type_text("[");
+    got = chewing_plus_take_commit(session);
+    check(strcmp(got, "「") == 0, "[ commits 「 at once");
+    check(preedit()[0] == '\0', "nothing left composing after 「");
+
+    /* Chinese before the bracket goes with it. */
+    reset();
+    type_text("su3[");
+    got = chewing_plus_take_commit(session);
+    check(strcmp(got, "你「") == 0, "你「 committed together");
+    if (strcmp(got, "你「") != 0) {
+        fprintf(stderr, "  commit=[%s] preedit=[%s]\n", got, preedit());
+    }
+
+    /* Typing after 「 composes normally; the closing bracket does not
+     * commit early. */
+    reset();
+    type_text("[");
+    chewing_plus_take_commit(session);
+    type_text("su3]");
+    check(chewing_plus_take_commit(session)[0] == '\0',
+          "」 does not commit by itself");
+    check(strcmp(preedit(), "你」") == 0, "你」 stays composing");
+
+    /* Bracket typed in the middle of the buffer: keep editing. */
+    reset();
+    type_text("su3cl3");
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    type_text("[");
+    check(chewing_plus_take_commit(session)[0] == '\0',
+          "bracket mid-buffer does not commit");
+    check(strcmp(preedit(), "你「好") == 0, "你「好 stays composing");
+
+    /* Off: 「 stays in the composition as before. */
+    chewing_plus_set_setting(session, "bracket_commit", "0");
+    reset();
+    type_text("[");
+    check(chewing_plus_take_commit(session)[0] == '\0' &&
+              strcmp(preedit(), "「") == 0,
+          "bracket_commit off: 「 keeps composing");
+    chewing_plus_set_setting(session, "bracket_commit", "1");
+
+    /* Password fields keep the old behavior. */
+    chewing_plus_set_sensitive(session, 1);
+    reset();
+    type_text("[");
+    check(chewing_plus_take_commit(session)[0] == '\0',
+          "sensitive field: no early commit");
+    chewing_plus_set_sensitive(session, 0);
+    reset();
+}
+
 int main(void) {
     const char *sys = find_sys_path();
     char user_tmpl[] = "/tmp/chewing-plus-abi-XXXXXX";
@@ -1115,6 +1244,8 @@ int main(void) {
     test_emoji_candidate();
     test_sensitive();
     test_adaptive_and_shift_pick(sys);
+    test_paste_commits();
+    test_bracket_commit();
 
     chewing_plus_free(session);
     printf(failures ? "ABI TESTS FAILED (%d)\n" : "ABI TESTS OK\n", failures);

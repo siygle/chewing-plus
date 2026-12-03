@@ -142,6 +142,11 @@ int main(void) {
     d = chewing_ibus_map_key(0xffe5, 66, 1u << 30, 0, 0);
     check(d.action == CHEWING_IBUS_KEY_IGNORED,
           "Caps_Lock key (X11 66) is not treated as Shift");
+    d = chewing_ibus_map_key(0xff63, 118, 1u, 0, 0);
+    check(d.action == CHEWING_IBUS_KEY_TO_CORE &&
+              d.event.key == CHEWING_PLUS_KEY_INSERT &&
+              (d.event.mods & CHEWING_PLUS_MOD_SHIFT),
+          "Shift+Insert reaches the core");
     printf(failures ? "IBUS KEY TESTS FAILED (%d)\n" : "IBUS KEY TESTS OK\n",
            failures);
     return failures ? 1 : 0;

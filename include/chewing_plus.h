@@ -85,7 +85,8 @@ enum {
     CHEWING_PLUS_KEY_HOME = 13,
     CHEWING_PLUS_KEY_END = 14,
     CHEWING_PLUS_KEY_SHIFT_L = 15,
-    CHEWING_PLUS_KEY_SHIFT_R = 16
+    CHEWING_PLUS_KEY_SHIFT_R = 16,
+    CHEWING_PLUS_KEY_INSERT = 17 /* Shift+Insert pastes */
 };
 
 enum {
@@ -121,6 +122,9 @@ enum {
  * Ctrl+Shift+Space toggles English mode when that feature is enabled.
  * Double-tapping CHEWING_PLUS_KEY_SHIFT_R does too, when the double-tap
  * option is on. Send both the press and the release.
+ *
+ * Paste keys (Ctrl+V, Ctrl+Shift+V, Shift+CHEWING_PLUS_KEY_INSERT) commit
+ * the composition and return 0, so the application pastes after it.
  */
 typedef struct chewing_plus_key_event {
     uint32_t key;

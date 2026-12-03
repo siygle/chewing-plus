@@ -245,6 +245,10 @@ FCITX_CONFIGURATION(
         this, "PlusFuzzy",
         _("Plus: Toneless typing (finish a syllable at the next initial)"),
         true};
+    Option<bool> PlusBracketCommit{
+        this, "PlusBracketCommit",
+        _("Plus: Commit at an opening bracket (「, then paste lands inside)"),
+        true};
     Option<bool> PlusLiveChars{
         this, "PlusLiveChars",
         _("Plus: List likely characters while a syllable is being typed"),

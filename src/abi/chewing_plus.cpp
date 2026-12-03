@@ -19,6 +19,7 @@
 
 #include "ChewingPlus.h"
 #include "PlusData.h"
+#include "PlusFeatures.h"
 #include "PlusPhrases.h"
 #include "PlusUserHistory.h"
 
@@ -213,6 +214,9 @@ struct Session {
     size_t initialsMin = 2;
     // Likely characters for the syllable being typed (live_chars).
     bool liveChars = false;
+    // Commit the composition as soon as it ends in an opening bracket
+    // (bracket_commit), so the application has 「 before anything is pasted.
+    bool bracketCommit = true;
     std::string charsPath;
     std::shared_ptr<const chewing_plus::PhraseIndex> chars =
         std::make_shared<chewing_plus::PhraseIndex>();
@@ -849,6 +853,24 @@ struct Session {
             return 0;
         }
 
+        // Paste (Ctrl+V, Ctrl+Shift+V, Shift+Insert) while composing: commit
+        // the composition first, so the pasted text lands after it (type
+        // 「, paste, then 」). The key itself still goes to the application.
+        const bool isPaste =
+            !alt && ((ctrl && (ev.ascii == 'v' || ev.ascii == 'V')) ||
+                     (shift && !ctrl && ev.key == CHEWING_PLUS_KEY_INSERT));
+        if (isPaste) {
+            if (plus.panel().active()) {
+                plus.reset(); // A Plus panel's typed input is dropped.
+            }
+            if (chewing_buffer_Check(c) || chewing_bopomofo_Check(c)) {
+                flush(CHEWING_PLUS_FLUSH_DEFAULT);
+            } else {
+                refresh();
+            }
+            return 0;
+        }
+
         const bool isBackspace = ev.key == CHEWING_PLUS_KEY_BACKSPACE;
         const bool isEscape = ev.key == CHEWING_PLUS_KEY_ESCAPE;
         const bool isReturn = ev.key == CHEWING_PLUS_KEY_RETURN;
@@ -1033,8 +1055,34 @@ struct Session {
             absorb = 1;
         }
         plus.afterChewingKey(c, trackAscii, isBackspace);
+        if (commitAtOpeningBracket()) {
+            absorb = 1;
+        }
         refresh();
         return absorb ? 1 : 0;
+    }
+
+    // The composition ends in an opening bracket (typed, or picked from the
+    // symbol list) with nothing after it: commit it now, so the application
+    // holds 「 and whatever comes next, pasted or typed, lands after it.
+    bool commitAtOpeningBracket() {
+        if (!bracketCommit || sensitive || plus.panel().active()) {
+            return false;
+        }
+        ChewingContext *c = raw();
+        if (chewing_cand_TotalChoice(c) > 0 || chewing_bopomofo_Check(c)) {
+            return false;
+        }
+        const std::string buffer = BufferOf(c);
+        if (buffer.empty() || !chewing_plus::EndsWithOpeningBracket(buffer)) {
+            return false;
+        }
+        const int cursor = chewing_cursor_Current(c);
+        if (cursor < 0 || static_cast<size_t>(cursor) != CodePoints(buffer)) {
+            return false; // Typed in the middle: keep editing.
+        }
+        flush(CHEWING_PLUS_FLUSH_DEFAULT);
+        return true;
     }
 };
 
@@ -1162,6 +1210,8 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
         S(session)->initialsMin =
             static_cast<size_t>(std::max(2, num("initials_min")));
         S(session)->refresh();
+    } else if (key == "bracket_commit") {
+        S(session)->bracketCommit = on("bracket_commit") != 0;
     } else if (key == "shift_toggle") {
         chewing_plus_set_shift_toggle(session, on("shift_toggle"));
     } else if (key == "easy_symbol") {
@@ -1741,6 +1791,7 @@ void chewing_plus_select(chewing_plus_session *session, int index) {
         s->selectEmoji(c, cand.text);
     } else {
         s->selectChewing(c, cand.index);
+        s->commitAtOpeningBracket();
     }
     s->refresh();
 }

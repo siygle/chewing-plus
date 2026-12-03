@@ -174,6 +174,10 @@ bool MapKey(const KeyEvent &keyEvent, chewing_plus_key_event &out) {
     case FcitxKey_End:
         out.key = CHEWING_PLUS_KEY_END;
         return true;
+    case FcitxKey_Insert:
+    case FcitxKey_KP_Insert:
+        out.key = CHEWING_PLUS_KEY_INSERT;
+        return true;
     case FcitxKey_Left:
         out.key = CHEWING_PLUS_KEY_LEFT;
         return true;
@@ -685,6 +689,7 @@ void ChewingEngine::populateConfig() {
     chewing_plus_set_chars_path(s,
                                 builtIn("data/chewing-plus-chars.bin").c_str());
     set("live_chars", flag(*config_.PlusLiveChars));
+    set("bracket_commit", flag(*config_.PlusBracketCommit));
     set("suggestions", flag(*config_.PlusSuggestions));
     set("adaptive_suggestions", flag(*config_.PlusAdaptiveSuggestions));
     chewing_plus_reset(s);

@@ -202,6 +202,15 @@ bool NeedsSpaceBeforeEnglish(const std::string &preceding) {
     const std::string last = preceding.substr(i);
     return last.size() >= 2 && last.size() <= 4 && CjkLetter(last);
 }
+bool EndsWithOpeningBracket(const std::string &text) {
+    static const char *const opening[] = {"「", "『", "（", "【", "《",
+                                          "〈", "〔", "｛", "“",  "‘"};
+    for (const char *b : opening) {
+        if (text.ends_with(b))
+            return true;
+    }
+    return false;
+}
 std::vector<std::string> EmojiForText(const std::string &text) {
     // Small curated Traditional Chinese defaults; no private/proprietary data.
     static const std::vector<std::pair<std::string, std::string>> entries = {
