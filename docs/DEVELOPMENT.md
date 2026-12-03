@@ -32,7 +32,7 @@ insert handler and the user's own phrases as vocabulary. Works with or without t
 ## libchewing pin
 
 This tree is built and tested against **libchewing 0.14**
-(`v0.14.0-rc.2`, commit `1bfcde9078f13b4d97aaa4b6a01cbd67687522e3`) from
+(`0.14.0-rc.3`, commit `9856979e4f458b3e155f7345a9f41437a8e5d41c`, untagged) from
 <https://codeberg.org/chewing/libchewing>. The same pin is in
 `cmake/ChewingPlusLibchewing.cmake` and `CHEWING_PLUS_LIBCHEWING_PIN`.
 Building that tag needs **Rust 1.95 or newer** (Cargo edition 2024), CMake
@@ -52,7 +52,7 @@ bash scripts/bundle-libchewing.sh --shared "$HOME/opt/libchewing-0.14"
 bash scripts/bundle-libchewing.sh --static "$HOME/opt/libchewing-0.14-static"
 ```
 
-`--static` is wired through, but **libchewing 0.14.0-rc.2's own CMake refuses
+`--static` is wired through, but **libchewing 0.14.0-rc.3's own CMake (unchanged since rc.2) refuses
 to generate a static build**:
 
 ```

@@ -1,10 +1,11 @@
 # Pinned libchewing for chewing-plus.
-# Commit 1bfcde9078f13b4d97aaa4b6a01cbd67687522e3 (v0.14.0-rc.2).
+# Commit 9856979e4f458b3e155f7345a9f41437a8e5d41c (0.14.0-rc.3, untagged master;
+# upstream bumped the version in 0ad74766 but has not tagged it yet).
 # Source: https://codeberg.org/chewing/libchewing
-set(CHEWING_PLUS_LIBCHEWING_VERSION "0.14.0-rc.2")
-set(CHEWING_PLUS_LIBCHEWING_TAG "v0.14.0-rc.2")
+set(CHEWING_PLUS_LIBCHEWING_VERSION "0.14.0-rc.3")
+set(CHEWING_PLUS_LIBCHEWING_TAG "")
 set(CHEWING_PLUS_LIBCHEWING_URL "https://codeberg.org/chewing/libchewing")
-set(CHEWING_PLUS_LIBCHEWING_COMMIT "1bfcde9078f13b4d97aaa4b6a01cbd67687522e3")
+set(CHEWING_PLUS_LIBCHEWING_COMMIT "9856979e4f458b3e155f7345a9f41437a8e5d41c")
 
 option(CHEWING_PLUS_BUNDLE_LIBCHEWING
        "Use libchewing from CHEWING_PLUS_LIBCHEWING_PREFIX (see scripts/bundle-libchewing.sh)"

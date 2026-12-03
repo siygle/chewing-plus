@@ -12,19 +12,19 @@
 #     -DCHEWING_PLUS_BUNDLE_LIBCHEWING=ON
 #     -DCHEWING_PLUS_LIBCHEWING_PREFIX=PREFIX
 # --static asks libchewing for libchewing.a and copies libchewing_capi.a
-#   (the Rust staticlib) beside it. v0.14.0-rc.2's own CMake refuses to
+#   (the Rust staticlib) beside it. v0.14.0-rc.3's own CMake (like rc.2) refuses to
 #   generate that build (chewing_capi is missing from the export set); use
 #   --shared until upstream fixes it. -DCHEWING_PLUS_LIBCHEWING_STATIC=ON
 #   consumes a prefix that did install the archives.
 #
-# The pin is cmake/ChewingPlusLibchewing.cmake (v0.14.0-rc.2,
-# 1bfcde9078f13b4d97aaa4b6a01cbd67687522e3).
+# The pin is cmake/ChewingPlusLibchewing.cmake (0.14.0-rc.3,
+# 9856979e4f458b3e155f7345a9f41437a8e5d41c; not tagged upstream yet).
 # Override the checkout with CHEWING_PLUS_LIBCHEWING_SRC.
 set -euo pipefail
 
-VERSION=0.14.0-rc.2
+VERSION=0.14.0-rc.3
 URL=https://codeberg.org/chewing/libchewing.git
-COMMIT=1bfcde9078f13b4d97aaa4b6a01cbd67687522e3
+COMMIT=9856979e4f458b3e155f7345a9f41437a8e5d41c
 
 mode=shared
 prefix=
