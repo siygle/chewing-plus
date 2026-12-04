@@ -12,6 +12,10 @@ on:
         description: 'Existing tag to (re)publish. Empty: build master, no release'
         required: false
         default: ''
+      macos_runner:
+        description: 'macOS runner label (macos-latest or macos-15; hosted capacity flips)'
+        required: false
+        default: 'macos-latest'
 permissions:
   contents: read
 jobs:
@@ -40,7 +44,9 @@ jobs:
 
   macos:
     name: macOS package
-    runs-on: macos-latest
+    # Hosted arm64 capacity flips between macos-latest and macos-15; a
+    # dispatch can pick the one that is acquiring runners.
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v7
         with:
