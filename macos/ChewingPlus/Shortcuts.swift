@@ -22,7 +22,32 @@ struct Shortcut: Codable, Equatable {
         63: .function,
     ]
 
+    /// Device-dependent modifier bits (IOKit/hidsystem/IOLLEvent.h) so left and
+    /// right halves of Shift/Command/Option/Control can be distinguished when
+    /// overlapping, while still falling back to device-independent flags for
+    /// synthetic events that leave the lower 16 bits zero.
+    static let deviceModifierMasks: [UInt16: (own: UInt, pair: UInt)] = [
+        54: (UInt(NX_DEVICERCMDKEYMASK),   UInt(NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK)),
+        55: (UInt(NX_DEVICELCMDKEYMASK),   UInt(NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK)),
+        56: (UInt(NX_DEVICELSHIFTKEYMASK), UInt(NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)),
+        60: (UInt(NX_DEVICERSHIFTKEYMASK), UInt(NX_DEVICELSHIFTKEYMASK | NX_DEVICERSHIFTKEYMASK)),
+        58: (UInt(NX_DEVICELALTKEYMASK),   UInt(NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK)),
+        61: (UInt(NX_DEVICERALTKEYMASK),   UInt(NX_DEVICELALTKEYMASK | NX_DEVICERALTKEYMASK)),
+        59: (UInt(NX_DEVICELCTLKEYMASK),   UInt(NX_DEVICELCTLKEYMASK | NX_DEVICERCTLKEYMASK)),
+        62: (UInt(NX_DEVICERCTLKEYMASK),   UInt(NX_DEVICELCTLKEYMASK | NX_DEVICERCTLKEYMASK)),
+    ]
+
     static let relevantFlags: NSEvent.ModifierFlags = [.command, .shift, .option, .control, .function]
+
+    /// Whether the specific physical modifier `keyCode` is pressed in `flags`.
+    static func isModifierDown(keyCode: UInt16, flags: NSEvent.ModifierFlags) -> Bool {
+        guard let flag = modifierKeyCodes[keyCode] else { return false }
+        guard flags.contains(flag) else { return false }
+        if let masks = deviceModifierMasks[keyCode], (flags.rawValue & masks.pair) != 0 {
+            return (flags.rawValue & masks.own) != 0
+        }
+        return true
+    }
 
     var flags: NSEvent.ModifierFlags { NSEvent.ModifierFlags(rawValue: modifiers) }
 
@@ -71,14 +96,109 @@ struct Shortcut: Codable, Equatable {
     /// A lone modifier is "down" on the flagsChanged that sets its flag.
     func modifierDown(_ event: NSEvent) -> Bool? {
         guard isModifierOnly, event.type == .flagsChanged, event.keyCode == keyCode,
-              let flag = Self.modifierKeyCodes[keyCode] else { return nil }
-        return event.modifierFlags.contains(flag)
+              Self.modifierKeyCodes[keyCode] != nil else { return nil }
+        return Self.isModifierDown(keyCode: keyCode, flags: event.modifierFlags)
     }
 
     /// keyDown of the combo with exactly these modifiers.
     func matchesCombo(_ event: NSEvent) -> Bool {
         guard !isModifierOnly, event.type == .keyDown, event.keyCode == keyCode else { return false }
         return event.modifierFlags.intersection(Self.relevantFlags) == flags
+    }
+}
+
+/// Resilient double-tap detector for a lone modifier shortcut (e.g. Right Shift).
+///
+/// Tolerates macOS IMK quirks seen in web browsers (Chromium/WebKit):
+/// - Duplicate `flagsChanged` events with unchanged modifier flags (so a
+///   repeated release does not wipe a valid first tap).
+/// - Stray `flagsChanged` events (e.g. `keyCode == 0`) that change no relevant
+///   modifier flags.
+/// - Dropped release events when the user taps again after >= 50 ms.
+struct ModifierDoubleTap {
+    var window: TimeInterval = 0.4
+    private static let duplicateDownThreshold: TimeInterval = 0.05
+    private static let allDeviceMasks: UInt = Shortcut.deviceModifierMasks.values.reduce(0) { $0 | $1.pair }
+
+    private var isPressed = false
+    private var tapDownAt: TimeInterval = -1
+    private var lastTapUpAt: TimeInterval = -1
+    private var lastObservedFlags: UInt?
+
+    mutating func reset() {
+        isPressed = false
+        tapDownAt = -1
+        lastTapUpAt = -1
+        lastObservedFlags = nil
+    }
+
+    /// Any non-modifier keyDown breaks a tap in progress and clears a pending
+    /// first tap (e.g. Right Shift + A is a shifted letter, not a tap).
+    mutating func onKeyDown() {
+        tapDownAt = -1
+        lastTapUpAt = -1
+    }
+
+    /// Feed a `flagsChanged` event for the watched lone-modifier `watchedKeyCode`.
+    /// Returns true on the release that completes a double tap.
+    mutating func onFlagsChanged(watchedKeyCode: UInt16, eventKeyCode: UInt16,
+                                 flags: NSEvent.ModifierFlags, timestamp: TimeInterval) -> Bool {
+        guard let watchedFlag = Shortcut.modifierKeyCodes[watchedKeyCode] else {
+            reset()
+            return false
+        }
+        let observed = Self.observedBits(flags)
+        let unchanged = (lastObservedFlags == observed)
+        lastObservedFlags = observed
+
+        if eventKeyCode != watchedKeyCode {
+            if unchanged { return false }
+            tapDownAt = -1
+            lastTapUpAt = -1
+            return false
+        }
+
+        let down = Shortcut.isModifierDown(keyCode: watchedKeyCode, flags: flags)
+        if down {
+            let held = flags.intersection(Shortcut.relevantFlags)
+            if held != watchedFlag {
+                isPressed = true
+                tapDownAt = -1
+                lastTapUpAt = -1
+                return false
+            }
+            if isPressed && unchanged {
+                if tapDownAt >= 0 && timestamp - tapDownAt >= Self.duplicateDownThreshold {
+                    tapDownAt = timestamp
+                }
+                return false
+            }
+            isPressed = true
+            tapDownAt = timestamp
+            return false
+        }
+
+        if !isPressed {
+            // Duplicate release without a matching press: keep lastTapUpAt intact.
+            return false
+        }
+        isPressed = false
+        let downAt = tapDownAt
+        tapDownAt = -1
+        guard downAt >= 0, timestamp >= downAt, timestamp - downAt <= window else {
+            lastTapUpAt = -1
+            return false
+        }
+        if lastTapUpAt >= 0, downAt >= lastTapUpAt, downAt - lastTapUpAt <= window {
+            lastTapUpAt = -1
+            return true
+        }
+        lastTapUpAt = timestamp
+        return false
+    }
+
+    private static func observedBits(_ flags: NSEvent.ModifierFlags) -> UInt {
+        flags.intersection(Shortcut.relevantFlags).rawValue | (flags.rawValue & allDeviceMasks)
     }
 }
 
@@ -231,7 +351,7 @@ final class ShortcutRecorder: NSButton {
         // flagsChanged: remember a lone modifier; record it when released
         // without another key in between.
         if let flag = Shortcut.modifierKeyCodes[event.keyCode] {
-            if event.modifierFlags.contains(flag) {
+            if Shortcut.isModifierDown(keyCode: event.keyCode, flags: event.modifierFlags) {
                 pendingModifier = held == flag ? event.keyCode : nil
             } else if let code = pendingModifier, code == event.keyCode, held.isEmpty {
                 finish(Shortcut(keyCode: code, modifiers: 0, isModifierOnly: true))

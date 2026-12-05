@@ -21,6 +21,14 @@ clang -std=c99 -Wall -Wextra -Werror -D_DARWIN_C_SOURCE=1 -D_POSIX_C_SOURCE=2008
 /tmp/ibus-prefs-test
 
 sdk=$(xcrun --sdk macosx --show-sdk-path)
+xcrun swiftc \
+    -sdk "$sdk" \
+    -target "$(uname -m)-apple-macos${MACOSX_DEPLOYMENT_TARGET:-13.0}" \
+    -o /tmp/shortcuts-test \
+    macos/ChewingPlus/Shortcuts.swift \
+    macos/test-shortcuts.swift
+/tmp/shortcuts-test
+
 xcrun swiftc -typecheck \
     -sdk "$sdk" \
     -target "$(uname -m)-apple-macos${MACOSX_DEPLOYMENT_TARGET:-13.0}" \

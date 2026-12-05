@@ -62,8 +62,8 @@ final class ChewingPlusInputController: IMKInputController {
     private var shiftDownAt: TimeInterval = 0
     private var shiftAlone = false
     /// Double tap of a lone-modifier English shortcut.
-    private var tapDownAt: TimeInterval = -1
-    private var lastTapUpAt: TimeInterval = -1
+    private var englishDoubleTap = ModifierDoubleTap()
+    private var hasMarkedText = false
     private var panelShown = false
     private var drawnRevision: UInt64 = 0
 
@@ -79,8 +79,9 @@ final class ChewingPlusInputController: IMKInputController {
         shortcutObserver = NotificationCenter.default.addObserver(
             forName: .chewingPlusShortcutsChanged, object: nil, queue: .main
         ) { [weak self] _ in
-            guard let self, let session = self.session else { return }
-            self.applyFeatures(session)
+            guard let self else { return }
+            self.englishDoubleTap.reset()
+            if let session = self.session { self.applyFeatures(session) }
         }
     }
 
@@ -239,7 +240,10 @@ final class ChewingPlusInputController: IMKInputController {
             sensitive = false
             chewing_plus_set_sensitive(session, 0)
         }
-        if let consumed = voiceKey(event) { return consumed }
+        if let consumed = voiceKey(event) {
+            englishDoubleTap.reset()
+            return consumed
+        }
         if voiceActive && event.type == .keyDown {
             _ = voiceCancel()
         }
@@ -321,8 +325,11 @@ final class ChewingPlusInputController: IMKInputController {
     private func detachSession() {
         guard let session else { return }
         chewing_plus_flush(session, Int32(CHEWING_PLUS_FLUSH_DEFAULT))
-        lastClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
-                                  replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        if hasMarkedText {
+            lastClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                                      replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            hasMarkedText = false
+        }
         if panelShown {
             panel?.hide()
             panelShown = false
@@ -366,6 +373,7 @@ final class ChewingPlusInputController: IMKInputController {
 
     fileprivate func insertCommitted(_ text: String) {
         lastClient?.insertText(text, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+        hasMarkedText = false
     }
 
     /// The few characters before the insertion point, so the core can tell
@@ -402,7 +410,10 @@ final class ChewingPlusInputController: IMKInputController {
                           - utf16(view.highlight_start))
             : NSRange(location: utf16(view.cursor), length: 0)
         let replace = NSRange(location: NSNotFound, length: NSNotFound)
-        lastClient?.setMarkedText(text, selectionRange: selection, replacementRange: replace)
+        if !text.isEmpty || hasMarkedText {
+            lastClient?.setMarkedText(text, selectionRange: selection, replacementRange: replace)
+            hasMarkedText = !text.isEmpty
+        }
         if voiceState == .idle {
             HintWindow.shared.show(String(cString: view.aux), client: lastClient)
         }
@@ -474,36 +485,24 @@ final class ChewingPlusInputController: IMKInputController {
     }
 
     /// English mode / fill the hinted word. A lone modifier fires on its
-    /// second tap (press and release, no key in between, each within 0.3 s);
+    /// second tap (press and release, no key in between, each within 0.4 s);
     /// a combo fires on its key press.
     private func englishShortcut(_ event: NSEvent) -> Bool {
         guard Settings.isOn("english"), let key = ShortcutSetting.english.value,
               key != ShortcutSetting.voice.value,
               !(translateKeyEnabled && key == ShortcutSetting.translate.value) else { return false }
         if !key.isModifierOnly { return key.matchesCombo(event) && !event.isARepeat }
-        guard let down = key.modifierDown(event) else {
-            if event.type == .keyDown || event.type == .flagsChanged {
-                tapDownAt = -1
-                lastTapUpAt = -1
-            }
+        switch event.type {
+        case .keyDown:
+            englishDoubleTap.onKeyDown()
+            return false
+        case .flagsChanged:
+            return englishDoubleTap.onFlagsChanged(
+                watchedKeyCode: key.keyCode, eventKeyCode: event.keyCode,
+                flags: event.modifierFlags, timestamp: event.timestamp)
+        default:
             return false
         }
-        let window = 0.3
-        if down {
-            tapDownAt = event.timestamp
-            return false
-        }
-        defer { tapDownAt = -1 }
-        guard tapDownAt >= 0, event.timestamp - tapDownAt <= window else {
-            lastTapUpAt = -1
-            return false
-        }
-        if lastTapUpAt >= 0, tapDownAt - lastTapUpAt <= window {
-            lastTapUpAt = -1
-            return true
-        }
-        lastTapUpAt = event.timestamp
-        return false
     }
 
     /// True on the release of a Left Shift pressed and released by itself.
@@ -518,7 +517,7 @@ final class ChewingPlusInputController: IMKInputController {
             return false
         }
         let others: NSEvent.ModifierFlags = [.command, .control, .option]
-        if event.modifierFlags.contains(.shift) {
+        if Shortcut.isModifierDown(keyCode: 56, flags: event.modifierFlags) {
             shiftAlone = event.modifierFlags.intersection(others).isEmpty
             shiftDownAt = event.timestamp
             return false
@@ -736,9 +735,33 @@ final class ChewingPlusInputController: IMKInputController {
         ModeIndicator.shared.setVisible(true)
     }
 
+    /// Client (e.g. a web editor) ended composition on its own: flush the core
+    /// so marked text, hints, and double-tap state stay synchronized.
+    override func commitComposition(_ sender: Any!) {
+        lastClient = sender as? IMKTextInput ?? lastClient
+        englishDoubleTap.reset()
+        shiftAlone = false
+        guard let session else { return }
+        chewing_plus_flush(session, Int32(CHEWING_PLUS_FLUSH_DEFAULT))
+        if hasMarkedText {
+            lastClient?.setMarkedText("", selectionRange: NSRange(location: 0, length: 0),
+                                      replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            hasMarkedText = false
+        }
+        drawnRevision = Self.revision(session)
+        HintWindow.shared.show("", client: nil)
+        HintWindow.shared.showSuggestions([], client: nil)
+        if panelShown {
+            panel?.hide()
+            panelShown = false
+        }
+    }
+
     /// Switching apps or input methods: drop a recording and the hint.
     /// The 中/英 item hides once no app is using this input method.
     override func deactivateServer(_ sender: Any!) {
+        englishDoubleTap.reset()
+        shiftAlone = false
         if voiceState == .recording { _ = voiceCancel() }
         HintWindow.shared.show("", client: nil)
         HintWindow.shared.showSuggestions([], client: nil)
