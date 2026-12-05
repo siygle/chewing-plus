@@ -1,5 +1,12 @@
 新酷音 Plus：在新酷音上加入 emoji、計算機、英文模式與本機語音輸入。基於 [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) 與 libchewing 0.14。功能說明請看 [README](https://github.com/siygle/chewing-plus#readme)。
 
+## 6.3.1
+
+- **macOS：改善「雙擊右 Shift」英文快速插入在網頁（如 x.com）的穩定度**（SYL-10）：
+  - 以 IOKit 左右裝置修飾鍵遮罩精準判斷右 Shift 按下與放開，避免左右鍵重疊誤判，並保留合成事件的相容回退。
+  - 重構單一修飾鍵雙擊偵測狀態機（時間窗放寬至 `0.4s`）：忽略 `modifierFlags` 未變化的重複 release 與 `keyCode == 0` 雜訊事件、容忍前一次 release 掉包後的再次點擊恢復，並於焦點切換或快速鍵變更時重置狀態。
+  - 追蹤組字狀態（`hasMarkedText`），透過 `flagsChanged` 提交英文提示後不再多送一次冗餘 `setMarkedText("")`，並補上 `commitComposition(_:)` 同步網頁編輯器結束組字。
+
 ## 6.3.0
 
 - **貼上的文字放進括號裡**：打出開頭括號或引號（「『（【《〈〔｛“‘）時，連同前面組好的字立即送出，接著不論用 Ctrl+V、Omarchy 的 Super+V、滑鼠中鍵或剪貼簿管理員貼上，文字都會接在括號後面。可在設定關閉（fcitx5：`PlusBracketCommit`；IBus 設定程式：「打出開頭括號（「『（【《“）時立即送出，貼上的文字會在括號內」）。括號打在組字區中間、密碼欄位、或 Plus 面板開著時不會提早送出。
