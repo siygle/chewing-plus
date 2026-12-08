@@ -252,7 +252,10 @@ final class ChewingPlusInputController: IMKInputController {
             return true
         }
         // Command shortcuts belong to the app.
-        if event.modifierFlags.contains(.command) { return false }
+        if event.modifierFlags.contains(.command) {
+            shiftAlone = false
+            return false
+        }
         if lonelyShift(event) {
             toggleEnglishMode(session)
             return true
@@ -1036,37 +1039,53 @@ enum Settings {
 
 /// Locate a floating window right below (or above, near screen bottom) the text caret.
 enum CaretAnchor {
-    static func frame(for size: NSSize, client: IMKTextInput?,
-                      fallbackToMouse: Bool) -> NSRect? {
+    static func caretRect(for client: IMKTextInput?) -> NSRect? {
+        guard let client else { return nil }
         var rect = NSRect.zero
-        if let client {
-            let marked = client.markedRange()
-            let sel = client.selectedRange()
-            if marked.location != NSNotFound && marked.length > 0 {
-                _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-                if isDegenerate(rect) {
-                    var actual = NSRange()
-                    rect = client.firstRect(
-                        forCharacterRange: NSRange(location: marked.location, length: 0),
-                        actualRange: &actual)
-                }
-            } else {
-                if sel.location != NSNotFound {
-                    var actual = NSRange()
-                    rect = client.firstRect(
-                        forCharacterRange: NSRange(location: sel.location, length: 0),
-                        actualRange: &actual)
-                    if isDegenerate(rect) {
-                        _ = client.attributes(forCharacterIndex: sel.location,
-                                              lineHeightRectangle: &rect)
-                    }
-                }
-                if isDegenerate(rect) {
-                    _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        // Canonical IMK API: index 0 is relative to the active composition / caret.
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        if isUsable(rect) { return rect }
+
+        let marked = client.markedRange()
+        if marked.location != NSNotFound && marked.length > 0 {
+            var actual = NSRange()
+            rect = client.firstRect(
+                forCharacterRange: NSRange(location: marked.location, length: 0),
+                actualRange: &actual)
+            if isUsable(rect) { return rect }
+            rect = client.firstRect(
+                forCharacterRange: NSRange(location: marked.location, length: 1),
+                actualRange: &actual)
+            if isUsable(rect) { return rect }
+        }
+
+        let sel = client.selectedRange()
+        if sel.location != NSNotFound {
+            var actual = NSRange()
+            rect = client.firstRect(
+                forCharacterRange: NSRange(location: sel.location, length: 0),
+                actualRange: &actual)
+            if isUsable(rect) { return rect }
+            if sel.location > 0 {
+                // Some WebKit / Electron editors return zero for a 0-length range
+                // but return the true line rect for the character right before caret.
+                rect = client.firstRect(
+                    forCharacterRange: NSRange(location: sel.location - 1, length: 1),
+                    actualRange: &actual)
+                if isUsable(rect) {
+                    return NSRect(x: rect.maxX, y: rect.minY, width: 1, height: rect.height)
                 }
             }
         }
-        if isDegenerate(rect) {
+        return nil
+    }
+
+    static func frame(for size: NSSize, client: IMKTextInput?,
+                      fallbackToMouse: Bool) -> NSRect? {
+        let rect: NSRect
+        if let caret = caretRect(for: client) {
+            rect = caret
+        } else {
             guard fallbackToMouse else { return nil }
             let mouse = NSEvent.mouseLocation
             rect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 1)
@@ -1083,8 +1102,21 @@ enum CaretAnchor {
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    private static func isDegenerate(_ r: NSRect) -> Bool {
-        r.origin == .zero && r.size.width == 0 && r.size.height == 0
+    /// Reject zero/uninitialized rects (e.g. `(0, 0, 0, 16)` from clients without
+    /// marked text) and off-screen coordinates so we fall back cleanly instead of
+    /// hiding the HUD in the bottom-left corner of the monitor.
+    private static func isUsable(_ r: NSRect) -> Bool {
+        guard r.origin.x.isFinite, r.origin.y.isFinite,
+              r.size.width.isFinite, r.size.height.isFinite else {
+            return false
+        }
+        if abs(r.origin.x) <= 1 && abs(r.origin.y) <= 1 {
+            return false
+        }
+        if r.size.width <= 0 && r.size.height <= 0 {
+            return false
+        }
+        return NSScreen.screens.contains { $0.frame.insetBy(dx: -8, dy: -8).contains(r.origin) }
     }
 }
 
@@ -1093,58 +1125,83 @@ enum CaretAnchor {
 final class ModeHUDWindow {
     static let shared = ModeHUDWindow()
     private let window: NSPanel
+    private let container = NSView()
     private let label = NSTextField(labelWithString: "")
     private var token = 0
+    private var shownAt: TimeInterval = 0
 
     private init() {
-        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
-                         backing: .buffered, defer: true)
-        window.level = .popUpMenu
-        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 44, height: 32),
+                         styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
+        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2)
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle, .stationary]
+        window.hidesOnDeactivate = false
+        window.canHide = false
         window.ignoresMouseEvents = true
         window.hasShadow = true
         window.isOpaque = false
         window.backgroundColor = .clear
 
-        let bg = NSVisualEffectView()
-        bg.material = .popover
-        bg.blendingMode = .behindWindow
-        bg.state = .active
-        bg.wantsLayer = true
-        bg.layer?.cornerRadius = 8
-        bg.layer?.masksToBounds = true
-        bg.layer?.borderWidth = 0.5
-        bg.layer?.borderColor = NSColor.separatorColor.cgColor
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 9
+        container.layer?.borderWidth = 1
 
-        label.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        label.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
         label.textColor = .labelColor
         label.alignment = .center
+        label.drawsBackground = false
+        label.isBezeled = false
+        label.isEditable = false
+        label.isSelectable = false
         label.translatesAutoresizingMaskIntoConstraints = false
-        bg.addSubview(label)
+        container.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 10),
-            label.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -10),
-            label.topAnchor.constraint(equalTo: bg.topAnchor, constant: 4),
-            label.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -4),
+            label.centerXAnchor.constraint(equalTo: container.centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
         ])
-        window.contentView = bg
+        window.contentView = container
     }
 
     func show(english: Bool, client: IMKTextInput?) {
         token += 1
         let id = token
+        shownAt = ProcessInfo.processInfo.systemUptime
         label.stringValue = english ? "英" : "中"
-        let size = window.contentView?.fittingSize ?? NSSize(width: 36, height: 28)
+        label.sizeToFit()
+        let textSize = label.intrinsicContentSize
+        let size = NSSize(width: max(44, ceil(textSize.width) + 22),
+                          height: max(30, ceil(textSize.height) + 10))
+        let caret = CaretAnchor.caretRect(for: client)
         guard let frame = CaretAnchor.frame(for: size, client: client, fallbackToMouse: true) else {
             return
         }
+        window.effectiveAppearance.performAsCurrentDrawingAppearance {
+            self.container.layer?.backgroundColor = NSColor.windowBackgroundColor
+                .withAlphaComponent(0.95).cgColor
+            self.container.layer?.borderColor = NSColor.separatorColor.cgColor
+            self.label.textColor = .labelColor
+        }
+        // Cancel any in-flight fade-out animation before showing again.
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0
+            self.window.animator().alphaValue = 1
+        }
         window.alphaValue = 1
         window.setFrame(frame, display: true)
+        container.frame = NSRect(origin: .zero, size: frame.size)
+        container.layoutSubtreeIfNeeded()
+        window.invalidateShadow()
         window.orderFrontRegardless()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+        os_log("ModeHUD show %{public}@ caret=%{public}@ frame=%{public}@",
+               log: imLog, type: .default,
+               english ? "EN" : "ZH",
+               caret.map { NSStringFromRect($0) } ?? "mouse-fallback",
+               NSStringFromRect(frame))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
             guard let self, self.token == id else { return }
             NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.18
+                ctx.duration = 0.2
                 self.window.animator().alphaValue = 0
             }, completionHandler: { [weak self] in
                 guard let self, self.token == id else { return }
@@ -1155,6 +1212,8 @@ final class ModeHUDWindow {
     }
 
     func hide() {
+        // Ignore transient deactivate/activate blips right after showing.
+        if ProcessInfo.processInfo.systemUptime - shownAt < 0.3 { return }
         token += 1
         window.orderOut(nil)
         window.alphaValue = 1
