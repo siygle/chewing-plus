@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -229,6 +230,7 @@ struct Session {
     std::shared_ptr<chewing_plus::UserHistory> usage =
         std::make_shared<chewing_plus::UserHistory>();
     bool suppressCommitLearn = false;
+    bool symbolMenu = false;
     // Current suggestions and what they replace: the last `replaceChars`
     // code points before the cursor in the buffer, or the whole reading.
     std::vector<std::string> sugg;
@@ -400,6 +402,39 @@ struct Session {
 
     void applyOptions() { plus.setOptions(opt); }
 
+    void applyAdaptiveOptions() {
+        ChewingContext *c = raw();
+        const bool active = adaptiveSuggestions && !sensitive;
+        chewing_set_autoLearn(c, active ? AUTOLEARN_ENABLED
+                                        : AUTOLEARN_DISABLED);
+        chewing_config_set_int(c, "chewing.sort_candidates_by_frequency",
+                               active ? 1 : 0);
+    }
+
+    void recordManualPick(std::string_view text) {
+        if (sensitive || !adaptiveSuggestions || symbolMenu || !usage ||
+            text.empty()) {
+            return;
+        }
+        size_t hanCount = 0;
+        for (size_t i = 0; i < text.size();) {
+            Utf8Char ch = NextUtf8(text, i);
+            i += ch.len;
+            if (!IsHanCodePoint(ch.cp)) {
+                return;
+            }
+            ++hanCount;
+        }
+        if (hanCount == 0 || hanCount > 6) {
+            return;
+        }
+        const int64_t nowSec = chewing_plus::UserHistory::nowSeconds();
+        usage->record(hanCount == 1 ? chewing_plus::UserHistory::Kind::Char
+                                    : chewing_plus::UserHistory::Kind::Phrase,
+                      text, "", 2.0, nowSec);
+        usage->saveIfDirty(nowSec, false);
+    }
+
     void applyEngine() {
         ChewingContext *c = raw();
         chewing_set_maxChiSymbolLen(c, kMaxChiSymbolLen);
@@ -473,6 +508,40 @@ struct Session {
                 aux = plus.englishHint(c);
             }
             fillChewingCandidates(c);
+            if (chewing_cand_TotalPage(c) <= 0) {
+                symbolMenu = false;
+            } else if (zuin.empty() && !symbolMenu && len > 0 && cur >= 0 &&
+                       static_cast<size_t>(cur) < len) {
+                size_t candLen = 0;
+                for (const auto &cand : cands) {
+                    if (cand.kind == CHEWING_PLUS_CAND_CHEWING) {
+                        candLen = CodePoints(cand.text);
+                        break;
+                    }
+                }
+                if (candLen > 0) {
+                    const bool backward =
+                        chewing_get_phraseChoiceRearward(c) != 0;
+                    size_t begin = 0;
+                    size_t end = 0;
+                    if (backward) {
+                        end =
+                            std::min<size_t>(static_cast<size_t>(cur) + 1, len);
+                        if (candLen <= end) {
+                            begin = end - candLen;
+                        }
+                    } else {
+                        begin = static_cast<size_t>(cur);
+                        if (begin + candLen <= len) {
+                            end = begin + candLen;
+                        }
+                    }
+                    if (end > begin) {
+                        hlStart = ByteOffset(buffer, begin);
+                        hlLen = ByteOffset(buffer, end) - hlStart;
+                    }
+                }
+            }
         }
         fillSuggestions(c);
         bumpRevision();
@@ -659,21 +728,77 @@ struct Session {
         // fcitx still asks Plus for an emoji row when libchewing's own
         // candidate window is closed (TotalPage == 0). The row is the list.
         if (chewing_cand_TotalPage(c) > 0) {
-            chewing_cand_Enumerate(c);
-        }
-        int index = 0;
-        while (chewing_cand_TotalPage(c) > 0 && chewing_cand_hasNext(c) &&
-               index < pageSize) {
-            const char *s = chewing_cand_String_static(c);
-            Candidate cand;
-            cand.text = s ? s : "";
-            cand.kind = CHEWING_PLUS_CAND_CHEWING;
-            cand.index = index;
-            if (index < 10 && index < static_cast<int>(selKeys.size())) {
-                cand.label = std::string(1, selKeys[index]) + ". ";
+            const int curPage = chewing_cand_CurrentPage(c);
+            const int total = chewing_cand_TotalChoice(c);
+            const auto *hist = !symbolMenu ? activeHistory() : nullptr;
+            bool ranked = false;
+            if (hist && total > 1) {
+                const int limit = std::min(total, 500);
+                const int64_t nowSec =
+                    chewing_plus::UserHistory::nowSeconds();
+                struct RankedCand {
+                    int globalIdx = 0;
+                    std::string text;
+                    double score = 0.0;
+                };
+                std::vector<RankedCand> all;
+                all.reserve(static_cast<size_t>(limit));
+                bool anyBoost = false;
+                for (int i = 0; i < limit; ++i) {
+                    const char *s = chewing_cand_string_by_index_static(c, i);
+                    std::string txt = s ? s : "";
+                    const auto kind =
+                        CodePoints(txt) == 1
+                            ? chewing_plus::UserHistory::Kind::Char
+                            : chewing_plus::UserHistory::Kind::Phrase;
+                    const double b = hist->boost(kind, txt, nowSec);
+                    if (b > 0.0) {
+                        anyBoost = true;
+                    }
+                    const double base =
+                        12.0 - 1.5 * std::log2(1.0 + static_cast<double>(i));
+                    all.push_back({i, std::move(txt), base + b});
+                }
+                if (anyBoost) {
+                    std::stable_sort(all.begin(), all.end(),
+                                     [](const RankedCand &a,
+                                        const RankedCand &b) {
+                                         return a.score > b.score + 1e-9;
+                                     });
+                    const int start = curPage * pageSize;
+                    const int end = std::min(start + pageSize, limit);
+                    for (int i = start; i < end; ++i) {
+                        const int slot = i - start;
+                        Candidate cand;
+                        cand.text = std::move(all[i].text);
+                        cand.kind = CHEWING_PLUS_CAND_CHEWING;
+                        cand.index = all[i].globalIdx;
+                        if (slot < 10 &&
+                            slot < static_cast<int>(selKeys.size())) {
+                            cand.label = std::string(1, selKeys[slot]) + ". ";
+                        }
+                        cands.push_back(std::move(cand));
+                    }
+                    ranked = true;
+                }
             }
-            cands.push_back(std::move(cand));
-            index++;
+            if (!ranked) {
+                chewing_cand_Enumerate(c);
+                int index = 0;
+                while (chewing_cand_hasNext(c) && index < pageSize) {
+                    const char *s = chewing_cand_String_static(c);
+                    Candidate cand;
+                    cand.text = s ? s : "";
+                    cand.kind = CHEWING_PLUS_CAND_CHEWING;
+                    cand.index = curPage * pageSize + index;
+                    if (index < 10 &&
+                        index < static_cast<int>(selKeys.size())) {
+                        cand.label = std::string(1, selKeys[index]) + ". ";
+                    }
+                    cands.push_back(std::move(cand));
+                    index++;
+                }
+            }
         }
         if (sensitive) {
             return;
@@ -722,6 +847,7 @@ struct Session {
         }
         plus.reset();
         englishTap.reset();
+        symbolMenu = false;
         chewing_cand_close(c);
         chewing_clean_preedit_buf(c);
         chewing_clean_bopomofo_buf(c);
@@ -767,13 +893,14 @@ struct Session {
             raw(), [this](const std::string &t) { commitText(t); });
     }
 
-    void selectChewing(ChewingContext *c, int index) {
+    void selectChewing(ChewingContext *c, int globalIndex,
+                       const std::string &candText) {
         int pageSize = chewing_get_candPerPage(c);
-        if (pageSize <= 0) {
+        if (pageSize <= 0 || globalIndex < 0) {
             return;
         }
-        int page = (index / pageSize) + chewing_cand_CurrentPage(c);
-        int off = index % pageSize;
+        int page = globalIndex / pageSize;
+        int off = globalIndex % pageSize;
         if (page < 0 || page >= chewing_cand_TotalPage(c)) {
             return;
         }
@@ -797,6 +924,7 @@ struct Session {
         if (chewing_keystroke_CheckIgnore(c)) {
             return;
         }
+        recordManualPick(candText);
         if (auto text = CommitOf(c); !text.empty()) {
             commitText(text);
         }
@@ -967,6 +1095,27 @@ struct Session {
             return 1;
         }
 
+        const bool hadCandidates = chewing_cand_TotalPage(c) > 0;
+        if (hadCandidates && !symbolMenu && ascii >= 0x20 && ascii < 0x7f &&
+            !ctrl && ev.key == CHEWING_PLUS_KEY_NONE) {
+            auto pos = selKeys.find(static_cast<char>(ascii));
+            if (pos != std::string::npos) {
+                int slot = 0;
+                for (const auto &cand : cands) {
+                    if (cand.kind != CHEWING_PLUS_CAND_CHEWING) {
+                        continue;
+                    }
+                    if (slot == static_cast<int>(pos)) {
+                        const Candidate chosen = cand;
+                        selectChewing(c, chosen.index, chosen.text);
+                        commitAtOpeningBracket();
+                        refresh();
+                        return 1;
+                    }
+                    ++slot;
+                }
+            }
+        }
         bool dispatched = true;
         if (isSpace && shift && !ctrl) {
             chewing_handle_ShiftSpace(c);
@@ -1048,6 +1197,10 @@ struct Session {
         }
         if (chewing_keystroke_CheckIgnore(c)) {
             return 0;
+        }
+        if (!hadCandidates && ascii == '`' && !ctrl &&
+            ev.key == CHEWING_PLUS_KEY_NONE && chewing_cand_TotalPage(c) > 0) {
+            symbolMenu = true;
         }
         int absorb = chewing_keystroke_CheckAbsorb(c);
         if (auto text = CommitOf(c); !text.empty()) {
@@ -1189,6 +1342,7 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
     } else if (key == "adaptive_suggestions") {
         auto *s = S(session);
         s->adaptiveSuggestions = on("adaptive_suggestions") != 0;
+        s->applyAdaptiveOptions();
         if (s->adaptiveSuggestions) {
             s->syncLibchewingUserPhrases();
         }
@@ -1580,6 +1734,7 @@ void chewing_plus_set_sensitive(chewing_plus_session *session, int enabled) {
     }
     auto *s = S(session);
     s->sensitive = enabled != 0;
+    s->applyAdaptiveOptions();
     if (s->sensitive) {
         // Drop an open Plus panel. The Chewing buffer is left alone; the
         // frontend resets the session when the client actually changes.
@@ -1705,6 +1860,7 @@ void chewing_plus_reset(chewing_plus_session *session) {
     ChewingContext *c = s->raw();
     s->plus.reset();
     s->englishTap.reset();
+    s->symbolMenu = false;
     chewing_cand_close(c);
     chewing_clean_preedit_buf(c);
     chewing_clean_bopomofo_buf(c);
@@ -1790,7 +1946,7 @@ void chewing_plus_select(chewing_plus_session *session, int index) {
     } else if (cand.kind == CHEWING_PLUS_CAND_EMOJI) {
         s->selectEmoji(c, cand.text);
     } else {
-        s->selectChewing(c, cand.index);
+        s->selectChewing(c, cand.index, cand.text);
         s->commitAtOpeningBracket();
     }
     s->refresh();

@@ -1174,6 +1174,128 @@ static void test_bracket_commit(void) {
     reset();
 }
 
+static void test_candidate_highlight(void) {
+    chewing_plus_view v;
+    reset();
+    type_text("su3cl3"); /* 你好 */
+    check(chewing_plus_get_view(session, &v) == 1 && v.highlight_length == 0,
+          "no highlight while composing without bopomofo");
+
+    /* First Down at end of 你好 selects 2-char phrase 你好 (6 UTF-8 bytes). */
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_get_view(session, &v) == 1 && v.candidate_count > 0 &&
+              v.highlight_start == 0 && v.highlight_length == strlen("你好"),
+          "candidate highlight covers 2-char target phrase 你好");
+
+    /* Second Down shrinks to 1-char target 好 (bytes 3..6). */
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_get_view(session, &v) == 1 && v.candidate_count > 0 &&
+              v.highlight_start == strlen("你") &&
+              v.highlight_length == strlen("好"),
+          "candidate highlight shrinks to 1-char target 好");
+
+    /* Esc closes candidates and clears highlight. */
+    tap(CHEWING_PLUS_KEY_ESCAPE, 0, 0);
+    check(chewing_plus_get_view(session, &v) == 1 && v.candidate_count == 0 &&
+              v.highlight_length == 0,
+          "Esc clears candidate highlight");
+
+    /* Move cursor left onto 你 and open candidates: highlights 你 (bytes 0..3). */
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_get_view(session, &v) == 1 && v.candidate_count > 0 &&
+              v.highlight_start == 0 && v.highlight_length == strlen("你"),
+          "candidate highlight tracks moved cursor onto 你");
+    reset();
+}
+
+static void test_candidate_adaptive_ranking(const char *sys) {
+    char dir_tmpl[] = "/tmp/chewing-plus-candrank-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    chewing_plus_session *saved = session;
+    chewing_plus_session *s = NULL;
+    int i, orig_idx = -1, new_idx = -1;
+    char target[32] = "";
+
+    if (!dir) {
+        check(0, "candrank temp dir");
+        return;
+    }
+    s = chewing_plus_new(sys, dir);
+    check(s != NULL, "candrank session");
+    if (!s) {
+        return;
+    }
+    session = s;
+    chewing_plus_set_setting(s, "fuzzy", "0");
+    chewing_plus_set_setting(s, "live_chars", "0");
+
+    /* Open candidates for ㄋㄧˇ and pick a non-first candidate (e.g. 妳/擬). */
+    reset();
+    type_text("su3");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_candidate_count(s) >= 2,
+          "ㄋㄧˇ has multiple candidates");
+    for (i = 1; i < chewing_plus_candidate_count(s); i++) {
+        const char *c = chewing_plus_candidate(s, i);
+        if (c && c[0]) {
+            orig_idx = i;
+            snprintf(target, sizeof(target), "%s", c);
+            break;
+        }
+    }
+    check(orig_idx >= 1, "found non-first candidate to learn");
+    if (orig_idx >= 1) {
+        /* Pick and commit the candidate a few times to build user history. */
+        int round;
+        for (round = 0; round < 3; round++) {
+            int pick = -1;
+            reset();
+            type_text("su3");
+            tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+            for (i = 0; i < chewing_plus_candidate_count(s); i++) {
+                const char *c = chewing_plus_candidate(s, i);
+                if (c && strcmp(c, target) == 0) {
+                    pick = i;
+                    break;
+                }
+            }
+            if (pick >= 0) {
+                chewing_plus_select(s, pick);
+            }
+            tap(CHEWING_PLUS_KEY_RETURN, 0, 0);
+            (void)chewing_plus_take_commit(s);
+        }
+
+        /* With adaptive_suggestions on, the learned candidate moves to #1. */
+        reset();
+        type_text("su3");
+        tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+        for (i = 0; i < chewing_plus_candidate_count(s); i++) {
+            const char *c = chewing_plus_candidate(s, i);
+            if (c && strcmp(c, target) == 0) {
+                new_idx = i;
+                break;
+            }
+        }
+        check(new_idx == 0,
+              "learned candidate ranks #1 in candidate list");
+
+        /* Turning adaptive_suggestions off stops sorting candidates by history. */
+        chewing_plus_set_setting(s, "adaptive_suggestions", "0");
+        reset();
+        type_text("su3");
+        tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+        check(chewing_plus_candidate_count(s) > 0 &&
+                  strcmp(chewing_plus_candidate(s, 0), target) != 0,
+              "adaptive off reverts candidate list to static order");
+    }
+
+    chewing_plus_free(s);
+    session = saved;
+}
+
 int main(void) {
     const char *sys = find_sys_path();
     char user_tmpl[] = "/tmp/chewing-plus-abi-XXXXXX";
@@ -1246,6 +1368,8 @@ int main(void) {
     test_adaptive_and_shift_pick(sys);
     test_paste_commits();
     test_bracket_commit();
+    test_candidate_highlight();
+    test_candidate_adaptive_ranking(sys);
 
     chewing_plus_free(session);
     printf(failures ? "ABI TESTS FAILED (%d)\n" : "ABI TESTS OK\n", failures);

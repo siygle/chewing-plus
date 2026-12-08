@@ -373,6 +373,30 @@ double UserHistory::score(Kind kind, std::string_view text, uint32_t baseFreq,
     return computeScore(e, baseFreq, nowSec);
 }
 
+double UserHistory::boost(Kind kind, std::string_view text,
+                          int64_t nowSec) const {
+    std::shared_lock<std::shared_mutex> lock(mu_);
+    const auto &table = (kind == Kind::Phrase) ? phrases_ : chars_;
+    auto it = table.find(std::string(text));
+    if (it == table.end()) {
+        return 0.0;
+    }
+    const Entry &e = it->second;
+    const double effCount = decayCount(e.count, e.lastUsedSec, nowSec);
+    if (effCount <= 0.01) {
+        return 0.0;
+    }
+    double recency = 0.0;
+    if (e.lastUsedSec > 0) {
+        const double dtDays =
+            nowSec > e.lastUsedSec
+                ? static_cast<double>(nowSec - e.lastUsedSec) / 86400.0
+                : 0.0;
+        recency = std::exp2(-dtDays / kRecencyHalfLifeDays);
+    }
+    return kFreqWeight * std::log2(1.0 + effCount) + kRecencyWeight * recency;
+}
+
 std::vector<UserHistory::ExtraItem>
 UserHistory::matchCompletions(std::string_view typed, int64_t nowSec) const {
     std::shared_lock<std::shared_mutex> lock(mu_);

@@ -73,6 +73,11 @@ public:
     double score(Kind kind, std::string_view text, uint32_t baseFreq,
                  int64_t nowSec) const;
 
+    // Frecency boost alone (0.0 when `text` has no active usage history).
+    // Used to re-rank candidate lists while preserving static order for
+    // unseen items.
+    double boost(Kind kind, std::string_view text, int64_t nowSec) const;
+
     // Entries stored in UserHistory that match a completion, initial expansion,
     // or partial reading query (used to surface custom / user-dict phrases not
     // in the static base index).

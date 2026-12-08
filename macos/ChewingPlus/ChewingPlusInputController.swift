@@ -404,14 +404,35 @@ final class ChewingPlusInputController: IMKInputController {
             let clamped = min(max(byte, 0), utf8.count)
             return String(decoding: utf8[0..<clamped], as: UTF8.self).utf16.count
         }
-        let selection = view.highlight_length > 0
-            ? NSRange(location: utf16(view.highlight_start),
-                      length: utf16(view.highlight_start + view.highlight_length)
-                          - utf16(view.highlight_start))
-            : NSRange(location: utf16(view.cursor), length: 0)
+        let totalLen = text.utf16.count
+        let cursorU16 = utf16(view.cursor)
+        let activeRange: NSRange?
+        let selection: NSRange
+        if view.highlight_length > 0 {
+            let start = utf16(view.highlight_start)
+            let end = utf16(view.highlight_start + view.highlight_length)
+            let range = NSRange(location: start, length: max(0, end - start))
+            activeRange = range.length > 0 ? range : nil
+            // When the candidate list is open, highlight the exact target span;
+            // while typing Bopomofo, place the caret at the end of the reading.
+            selection = view.candidate_count > 0
+                ? range
+                : NSRange(location: NSMaxRange(range), length: 0)
+        } else if view.panel == Int32(CHEWING_PLUS_PANEL_NONE),
+                  !text.isEmpty, cursorU16 < totalLen {
+            // Cursor moved inside the composition: thick-underline the character
+            // under the cursor so the user can see which character ↓ / Space targets.
+            activeRange = (text as NSString).rangeOfComposedCharacterSequence(at: cursorU16)
+            selection = NSRange(location: cursorU16, length: 0)
+        } else {
+            activeRange = nil
+            selection = NSRange(location: cursorU16, length: 0)
+        }
         let replace = NSRange(location: NSNotFound, length: NSNotFound)
         if !text.isEmpty || hasMarkedText {
-            lastClient?.setMarkedText(text, selectionRange: selection, replacementRange: replace)
+            let marked = styledMarkedText(text, activeRange: activeRange,
+                                          isPanel: view.panel != Int32(CHEWING_PLUS_PANEL_NONE))
+            lastClient?.setMarkedText(marked, selectionRange: selection, replacementRange: replace)
             hasMarkedText = !text.isEmpty
         }
         if voiceState == .idle {
@@ -426,6 +447,44 @@ final class ChewingPlusInputController: IMKInputController {
             panel?.hide()
             panelShown = false
         }
+    }
+
+    /// Style marked text with InputMethodKit clause attributes:
+    /// thin underline for converted text, thick underline for the active
+    /// reading / cursor character / candidate target range.
+    private func styledMarkedText(_ text: String, activeRange: NSRange?,
+                                  isPanel: Bool) -> NSAttributedString {
+        let attributed = NSMutableAttributedString(string: text)
+        let totalLen = text.utf16.count
+        guard totalLen > 0 else { return attributed }
+
+        func applyStyle(_ style: Int, to range: NSRange, segment: Int) {
+            guard range.length > 0, NSMaxRange(range) <= totalLen else { return }
+            var attrs = (mark(forStyle: style, at: range) as? [NSAttributedString.Key: Any]) ?? [:]
+            attrs[.markedClauseSegment] = segment
+            attributed.setAttributes(attrs, range: range)
+        }
+
+        if let active = activeRange, active.length > 0, NSMaxRange(active) <= totalLen {
+            var seg = 0
+            if active.location > 0 {
+                applyStyle(Int(kTSMHiliteConvertedText),
+                           to: NSRange(location: 0, length: active.location), segment: seg)
+                seg += 1
+            }
+            applyStyle(Int(kTSMHiliteSelectedConvertedText), to: active, segment: seg)
+            seg += 1
+            let afterLoc = NSMaxRange(active)
+            if afterLoc < totalLen {
+                applyStyle(Int(kTSMHiliteConvertedText),
+                           to: NSRange(location: afterLoc, length: totalLen - afterLoc), segment: seg)
+            }
+        } else {
+            let style = isPanel ? Int(kTSMHiliteSelectedConvertedText)
+                                : Int(kTSMHiliteConvertedText)
+            applyStyle(style, to: NSRange(location: 0, length: totalLen), segment: 0)
+        }
+        return attributed
     }
 
     private static func suggestions(_ session: OpaquePointer) -> [String] {
@@ -513,13 +572,19 @@ final class ChewingPlusInputController: IMKInputController {
             return false
         }
         guard event.keyCode == 56 else {
+            if event.keyCode == 0 && shiftAlone
+                && Shortcut.isModifierDown(keyCode: 56, flags: event.modifierFlags) {
+                return false
+            }
             shiftAlone = false
             return false
         }
         let others: NSEvent.ModifierFlags = [.command, .control, .option]
         if Shortcut.isModifierDown(keyCode: 56, flags: event.modifierFlags) {
-            shiftAlone = event.modifierFlags.intersection(others).isEmpty
-            shiftDownAt = event.timestamp
+            if !shiftAlone {
+                shiftAlone = event.modifierFlags.intersection(others).isEmpty
+                shiftDownAt = event.timestamp
+            }
             return false
         }
         let alone = shiftAlone && event.timestamp - shiftDownAt < 0.5
@@ -534,6 +599,8 @@ final class ChewingPlusInputController: IMKInputController {
             publish(session)
         }
         englishMode.toggle()
+        ModeIndicator.shared.setVisible(true)
+        ModeHUDWindow.shared.show(english: englishMode, client: lastClient)
     }
 
     private func selectDigit(_ event: NSEvent, session: OpaquePointer) -> Bool {
@@ -765,6 +832,7 @@ final class ChewingPlusInputController: IMKInputController {
         if voiceState == .recording { _ = voiceCancel() }
         HintWindow.shared.show("", client: nil)
         HintWindow.shared.showSuggestions([], client: nil)
+        ModeHUDWindow.shared.hide()
         ModeIndicator.shared.setVisible(false)
         detachSession()
         super.deactivateServer(sender)
@@ -966,6 +1034,133 @@ enum Settings {
     }
 }
 
+/// Locate a floating window right below (or above, near screen bottom) the text caret.
+enum CaretAnchor {
+    static func frame(for size: NSSize, client: IMKTextInput?,
+                      fallbackToMouse: Bool) -> NSRect? {
+        var rect = NSRect.zero
+        if let client {
+            let marked = client.markedRange()
+            let sel = client.selectedRange()
+            if marked.location != NSNotFound && marked.length > 0 {
+                _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+                if isDegenerate(rect) {
+                    var actual = NSRange()
+                    rect = client.firstRect(
+                        forCharacterRange: NSRange(location: marked.location, length: 0),
+                        actualRange: &actual)
+                }
+            } else {
+                if sel.location != NSNotFound {
+                    var actual = NSRange()
+                    rect = client.firstRect(
+                        forCharacterRange: NSRange(location: sel.location, length: 0),
+                        actualRange: &actual)
+                    if isDegenerate(rect) {
+                        _ = client.attributes(forCharacterIndex: sel.location,
+                                              lineHeightRectangle: &rect)
+                    }
+                }
+                if isDegenerate(rect) {
+                    _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+                }
+            }
+        }
+        if isDegenerate(rect) {
+            guard fallbackToMouse else { return nil }
+            let mouse = NSEvent.mouseLocation
+            rect = NSRect(x: mouse.x, y: mouse.y, width: 1, height: 1)
+        }
+        let screen = NSScreen.screens.first { $0.frame.contains(rect.origin) } ?? NSScreen.main
+        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        var x = rect.minX
+        var y = rect.minY - size.height - 6
+        if y < visible.minY {
+            y = rect.maxY + 6
+        }
+        x = min(max(x, visible.minX + 4), max(visible.minX + 4, visible.maxX - size.width - 4))
+        y = min(max(y, visible.minY + 4), max(visible.minY + 4, visible.maxY - size.height - 4))
+        return NSRect(x: x, y: y, width: size.width, height: size.height)
+    }
+
+    private static func isDegenerate(_ r: NSRect) -> Bool {
+        r.origin == .zero && r.size.width == 0 && r.size.height == 0
+    }
+}
+
+/// Brief floating pill under the caret showing 「中」 or 「英」 when Left Shift
+/// switches mode, independent of HintWindow so typing does not wipe it early.
+final class ModeHUDWindow {
+    static let shared = ModeHUDWindow()
+    private let window: NSPanel
+    private let label = NSTextField(labelWithString: "")
+    private var token = 0
+
+    private init() {
+        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: true)
+        window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.ignoresMouseEvents = true
+        window.hasShadow = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+
+        let bg = NSVisualEffectView()
+        bg.material = .popover
+        bg.blendingMode = .behindWindow
+        bg.state = .active
+        bg.wantsLayer = true
+        bg.layer?.cornerRadius = 8
+        bg.layer?.masksToBounds = true
+        bg.layer?.borderWidth = 0.5
+        bg.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        label.font = NSFont.systemFont(ofSize: 15, weight: .semibold)
+        label.textColor = .labelColor
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        bg.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -10),
+            label.topAnchor.constraint(equalTo: bg.topAnchor, constant: 4),
+            label.bottomAnchor.constraint(equalTo: bg.bottomAnchor, constant: -4),
+        ])
+        window.contentView = bg
+    }
+
+    func show(english: Bool, client: IMKTextInput?) {
+        token += 1
+        let id = token
+        label.stringValue = english ? "英" : "中"
+        let size = window.contentView?.fittingSize ?? NSSize(width: 36, height: 28)
+        guard let frame = CaretAnchor.frame(for: size, client: client, fallbackToMouse: true) else {
+            return
+        }
+        window.alphaValue = 1
+        window.setFrame(frame, display: true)
+        window.orderFrontRegardless()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.85) { [weak self] in
+            guard let self, self.token == id else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.18
+                self.window.animator().alphaValue = 0
+            }, completionHandler: { [weak self] in
+                guard let self, self.token == id else { return }
+                self.window.orderOut(nil)
+                self.window.alphaValue = 1
+            })
+        }
+    }
+
+    func hide() {
+        token += 1
+        window.orderOut(nil)
+        window.alphaValue = 1
+    }
+}
+
 /// Small label under the cursor for the core's aux text (the English hint
 /// "Control+Shift+Space → test"). fcitx5 shows the same string as aux.
 final class HintWindow {
@@ -982,6 +1177,7 @@ final class HintWindow {
         window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                          backing: .buffered, defer: true)
         window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.hasShadow = true
         window.isOpaque = false
         window.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.97)
@@ -1047,11 +1243,15 @@ final class HintWindow {
                 row.isHidden = true
             }
         }
-        var rect = NSRect.zero
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
         let size = stack.fittingSize
-        window.setFrame(NSRect(x: rect.minX, y: rect.minY - size.height - 4,
-                               width: size.width, height: size.height), display: true)
+        if let frame = CaretAnchor.frame(for: size, client: client, fallbackToMouse: false) {
+            window.setFrame(frame, display: true)
+        } else {
+            var rect = NSRect.zero
+            _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+            window.setFrame(NSRect(x: rect.minX, y: rect.minY - size.height - 4,
+                                   width: size.width, height: size.height), display: true)
+        }
         window.orderFront(nil)
     }
 }
@@ -1116,7 +1316,7 @@ final class ModeIndicator: NSObject {
 final class SessionPool {
     static let shared = SessionPool()
     private var idle: [OpaquePointer] = []
-    private let keepIdle = 2
+    private let keepIdle = 1
     private var paths: (sys: String?, user: String?, emoji: String?, emojiUser: String?,
                         english: String?, englishUser: String?)?
 
