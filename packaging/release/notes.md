@@ -1,5 +1,20 @@
 新酷音 Plus：在新酷音上加入 emoji、計算機、英文模式與本機語音輸入。基於 [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) 與 libchewing 0.14。功能說明請看 [README](https://github.com/siygle/chewing-plus#readme)。
 
+## 6.3.2
+
+- **macOS：左 Shift 中／英切換浮動提示視窗**（SYL-11）：
+  - 單按左 Shift 切換中英模式時，在文字游標附近顯示獨立圓角浮動提示（「中」／「英」）並自動淡出，不再與提示列互蓋，亦修正透明視窗合成、`(0, 0)` 游標誤判與短暫焦點切換抖動問題。
+- **macOS／核心：預組字與選字目標粗底線標示**（SYL-11）：
+  - C ABI 展開 libchewing 候選窗時回報目標字詞範圍；macOS 以 IMK 子句樣式（`kTSMHiliteSelectedConvertedText`）為目前選字目標、游標所在字元與輸入中注音加上粗底線，清楚標示編輯位置。
+- **核心：候選字自適應學習排序修正**（SYL-11）：
+  - 同步 `adaptive_suggestions` 與密碼欄位保護至 libchewing `autoLearn`／詞頻排序，並以 `UserHistory` Frecency 跨頁加權手動選過的候選字；macOS 連線池改為僅保留 1 個閒置工作階段，避免使用者詞頻檔互相覆寫。
+- **語音後端（voxkit）移植 [Hex](https://github.com/anomalyco/hex) v3.7.0+ 改善**（`07cf877`）：
+  - 長句停頓分段最佳化（12 秒／650 ms、滿 18 秒 480 ms、尾端靜音上限 80 ms、固定整段噪底不截尾音、過濾穩定低噪嘶聲、切點大小寫／句點修復、切點前問號整段重辨識；#3187、#3392、#3404、#3456、#3582）。
+  - 靜音防幻覺：Qwen3-ASR 無語音時略過詞彙表，Silero VAD 未偵測語音時濾除常見靜音幻覺短語（#3185、#3575）。
+  - 英文辨識與英譯大小寫後處理：補齊句首大寫、修正代名詞 `I`/`I'm` 等與句中連接詞誤大寫，同時保留程式碼、URL、路徑與自訂詞彙（#3221）。
+  - 藍牙耳機 HFP 切換靜音等待與前導裁切（#3282、#3522）、Linux PipeWire/PulseAudio 輸入源指定（`VOXKIT_INPUT_DEVICE`，#3567）、`HF_ENDPOINT` HTTPS 鏡像支援（#3353）。
+  - macOS 預設啟用 Metal 加速，並導入 iGPU 8 秒實測比對與 `gpu-failures.json` 健康記憶（#3504、#3542）。
+
 ## 6.3.1
 
 - **macOS：改善「雙擊右 Shift」英文快速插入在網頁（如 x.com）的穩定度**（SYL-10）：

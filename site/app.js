@@ -11,7 +11,7 @@
       "nav.features": "特色功能",
       "nav.arch": "架構與效能",
       "nav.download": "下載安裝",
-      "hero.badge": "v6.3.1 · 基於 libchewing 0.14",
+      "hero.badge": "v6.3.2 · 基於 libchewing 0.14",
       "hero.title": '為現代打字節奏打造的<span class="accent-text">新酷音 Plus</span>',
       "hero.subtitle":
         "免打聲調、邊打邊列字、動態建議排序、154K+ 詞庫與 91K+ 英文智慧辨識、Emoji 短碼、即時計算機，以及 100% 離線本機語音輸入與翻譯。一份核心，橫跨 fcitx5、IBus 與 macOS。",
@@ -132,7 +132,7 @@
       "nav.features": "Features",
       "nav.arch": "Architecture",
       "nav.download": "Download",
-      "hero.badge": "v6.3.1 · Built on libchewing 0.14",
+      "hero.badge": "v6.3.2 · Built on libchewing 0.14",
       "hero.title": 'Traditional Chinese typing, <span class="accent-text">reimagined</span>',
       "hero.subtitle":
         "Toneless Bopomofo, live character picks, adaptive frecency ranking, 154K+ phrases & 91K+ smart English words, emoji shortcodes, instant calculator, and 100% offline voice dictation & translation — one shared core across fcitx5, IBus, and macOS.",
