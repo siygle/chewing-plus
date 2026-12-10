@@ -708,6 +708,19 @@ static void test_fuzzy_and_live(void) {
     reset();
     type_text("su3cl3");
     check(strcmp(preedit(), "你好") == 0, "fuzzy mode keeps toned typing");
+    /* Toneless ㄧㄡ matches every tone; candidates rank by frequency, not
+     * tone order (dictionary order put 優 first and 有 past the 40th). */
+    reset();
+    type_text("u.ji3");
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    got = chewing_plus_candidate(session, 0);
+    check(got && strcmp(got, "有") == 0,
+          "toneless ㄧㄡ candidates start with 有");
+    if (!got || strcmp(got, "有") != 0) {
+        dump_cands();
+    }
     chewing_plus_set_setting(session, "fuzzy", "0");
     reset();
     type_text("sucl");
