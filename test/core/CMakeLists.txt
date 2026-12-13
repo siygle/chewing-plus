@@ -25,7 +25,8 @@ target_compile_definitions(test_plus_core PRIVATE
     PLUS_EMOJI_PATH="${CMAKE_SOURCE_DIR}/data/plus-emoji-shortcodes.txt"
     PLUS_ENGLISH_PATH="${CMAKE_SOURCE_DIR}/data/plus-english.txt"
     PLUS_PHRASES_PATH="${CMAKE_SOURCE_DIR}/data/plus-phrases.txt"
-    PLUS_CHARS_PATH="${CMAKE_SOURCE_DIR}/data/plus-chars.txt")
+    PLUS_CHARS_PATH="${CMAKE_SOURCE_DIR}/data/plus-chars.txt"
+    PLUS_BLOCKLIST_PATH="${CMAKE_SOURCE_DIR}/data/plus-blocklist.txt")
 
 add_executable(test_plus_abi test_abi.c)
 target_link_libraries(test_plus_abi PRIVATE chewing-plus-core)

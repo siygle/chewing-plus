@@ -1,0 +1,104 @@
+# Entries never offered as phrase or live-character suggestions.
+# scripts/make-phrases.py drops exact matches from data/plus-phrases.txt and
+# data/plus-chars.txt. Blocked words stay typeable through the normal
+# candidate window; they are only kept out of unprompted suggestions.
+#
+# Exact matches only: a substring rule would also remove 印度支那, 三小時,
+# 聊以自慰 and similar ordinary words. Medical, legal, news and literary
+# terms (陰道, 強姦罪, 性騷擾, 奇技淫巧) are kept on purpose.
+# License: LGPL-2.1-or-later
+# Format: one phrase or character per line.
+
+# Profanity and insults
+他媽的
+他奶奶的
+媽的
+你媽的屄
+肏你
+肏你媽的屄
+傻屄
+牛屄
+傻逼
+幹你娘
+操你媽
+雞巴
+機掰
+雞掰
+靠北
+靠杯
+哭夭
+三小
+無三小路用
+屁眼
+屁眼兒
+婊子
+賤人
+賤貨
+賤胚
+賤骨頭
+王八
+王八蛋
+王八羔子
+混蛋
+畜生
+蠢貨
+三八
+白癡
+白痴
+智障
+弱智
+腦殘
+低能兒
+肥豬
+去死吧
+去你的
+滾蛋
+狗娘養
+狗娘養的
+雜種
+雜種人
+
+# Slurs and discriminatory terms
+支那
+人妖
+娘娘腔
+黑鬼
+番仔
+阿六仔
+洋鬼子
+鬼子
+倭奴
+殘廢
+殘廢者
+瘸子
+雞姦
+
+# Sexual acts and sexual slang
+做愛
+性交
+口交
+肛交
+群交
+手淫
+自慰
+打炮
+約炮
+炮友
+援交
+破處
+意淫
+巨乳
+淫娃
+淫婦
+淫水
+淫蟲
+大淫蟲
+淫笑
+淫蕩
+淫賤
+
+# Single characters (live-character suggestions)
+屄
+肏
+屌
+婊

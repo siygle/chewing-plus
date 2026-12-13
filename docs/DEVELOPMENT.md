@@ -202,7 +202,7 @@ transaction by `packaging/ime-switch/ime-switch` (see its README).
 
 ## Data
 
-- `data/plus-phrases.txt` / `data/plus-chars.txt`: built by `scripts/make-phrases.py` from `libchewing-data`'s `dict/chewing/tsi.csv` (LGPL-2.1-or-later), merged with McBopomofo `BPMFMappings.txt` + `phrase.occ` (MIT, `data/LICENSE.mcbopomofo`) and curated modern Taiwan terms in `data/plus-phrases-modern.txt` (LGPL-2.1-or-later).
+- `data/plus-phrases.txt` / `data/plus-chars.txt`: built by `scripts/make-phrases.py` from `libchewing-data`'s `dict/chewing/tsi.csv` (LGPL-2.1-or-later), merged with McBopomofo `BPMFMappings.txt` + `phrase.occ` (MIT, `data/LICENSE.mcbopomofo`) and curated modern Taiwan terms in `data/plus-phrases-modern.txt` (LGPL-2.1-or-later). Exact entries in `data/plus-blocklist.txt` (profanity, slurs, sexual slang) are left out, so suggestions never offer them; they stay typeable through the candidate window. `test_plus_core` fails if a regenerated file still contains one.
 - `data/plus-emoji-shortcodes.txt`: generated from GitHub gemoji (MIT, `data/LICENSE.gemoji`)
 - `data/plus-english.txt`: built by `scripts/make-english-words.py` from SCOWL/ESDB size 60 US + hacker (MIT-like, `data/LICENSE.scowl`), merged with curated modern tech/AI/Taiwan terms in `data/plus-english-modern.txt` (LGPL-2.1-or-later).
 

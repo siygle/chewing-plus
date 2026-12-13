@@ -279,6 +279,28 @@ void testPhrases() {
           "two initials are not expanded with a minimum of 3");
     check(index.expand("ㄇ").empty(), "one initial is never expanded");
     check(index.complete("中").empty(), "one character is not completed");
+
+    // Blocklisted words never reach the suggestion data, but only as exact
+    // matches: ordinary words that contain them stay.
+    chewing_plus::PhraseIndex chars;
+    chars.load(PLUS_CHARS_PATH, true);
+    std::ifstream blocklist(PLUS_BLOCKLIST_PATH);
+    size_t blockedCount = 0;
+    for (std::string line; std::getline(blocklist, line);) {
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        blockedCount++;
+        check(!index.containsText(line) && !chars.containsText(line),
+              "blocklisted " + line + " is not suggested");
+    }
+    check(blockedCount > 50, "blocklist loads");
+    for (const char *kept : {"印度支那", "三小時", "聊以自慰", "強姦罪"}) {
+        check(index.containsText(kept), std::string(kept) + " is kept");
+    }
+    auto wb = index.complete("王八");
+    check(std::find(wb.begin(), wb.end(), "王八蛋") == wb.end(),
+          "王八 does not complete to 王八蛋");
     check(chewing_plus::AllBopomofo("ㄍㄒ") &&
               !chewing_plus::AllBopomofo("ㄍa"),
           "AllBopomofo");

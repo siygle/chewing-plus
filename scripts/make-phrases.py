@@ -18,15 +18,34 @@ the highest frequency among its toned readings. Characters never used
 (frequency 0) are left out. Used to list likely characters for a partly
 typed reading (ㄋ -> 你 年 您).
 
+Entries in data/plus-blocklist.txt (profanity, slurs, sexual slang) are
+left out of both outputs; --blocklist picks another file.
+
 Sorted so the files diff cleanly.
 """
 import argparse
+import os
 import sys
 
 
 TONES = "ˊˇˋ˙ˉ"
 # Particle characters that form noisy 2-char fragments in unigram LM tables.
 NOISY_PARTICLES = set("的了著嗎呢吧啊呀哦喔嘛")
+
+
+DEFAULT_BLOCKLIST = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "..", "data", "plus-blocklist.txt"
+)
+
+
+def load_blocklist(path):
+    """Exact phrases and characters never offered as suggestions."""
+    with open(path, encoding="utf-8") as fh:
+        return {
+            line.strip()
+            for line in fh
+            if line.strip() and not line.startswith("#")
+        }
 
 
 def is_bopomofo_symbol(ch):
@@ -200,8 +219,15 @@ def main():
         metavar="PATH",
         help="Optional curated TSV phrase list(s) to merge",
     )
+    parser.add_argument(
+        "--blocklist",
+        metavar="PATH",
+        default=DEFAULT_BLOCKLIST,
+        help="Phrases and characters to leave out (default: %(default)s)",
+    )
     parser.add_argument("tsi_csv", help="Path to libchewing-data tsi.csv")
     args = parser.parse_args()
+    blocked = load_blocklist(args.blocklist)
 
     best = {}
     version = ""
@@ -232,6 +258,8 @@ def main():
         header(out, version, "Characters", [])
         out.write("# char<TAB>frequency<TAB>reading without tone\n")
         for (word, reading) in sorted(best):
+            if word in blocked:
+                continue
             out.write(f"{word}\t{best[(word, reading)]}\t{reading}\n")
         return
 
@@ -253,7 +281,13 @@ def main():
             f"make-phrases: +{extra_path} added={e_added}, updated={e_updated}",
             file=sys.stderr,
         )
-    print(f"make-phrases: total={len(best)}", file=sys.stderr)
+    dropped = [word for word in best if word in blocked]
+    for word in dropped:
+        del best[word]
+    print(
+        f"make-phrases: blocked={len(dropped)}, total={len(best)}",
+        file=sys.stderr,
+    )
 
     header(out, version, "Phrases", extra_sources)
     out.write("# phrase<TAB>frequency<TAB>first Bopomofo of each syllable\n")
