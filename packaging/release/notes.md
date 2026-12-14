@@ -1,5 +1,9 @@
 新酷音 Plus：在新酷音上加入 emoji、計算機、英文模式與本機語音輸入。基於 [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) 與 libchewing 0.14。功能說明請看 [README](https://github.com/siygle/chewing-plus#readme)。
 
+## 6.3.3
+
+- **詞語建議不再出現不當詞彙**：自動完成（中華 → 中華民國）、字首展開（ㄍㄒㄈㄘ → 恭喜發財）與即時選字（ㄋ → 你 年 您）不再主動提示髒話、歧視用語與性相關俚語，清單見 `data/plus-blocklist.txt`（整詞比對，「印度支那」、「三小時」等一般詞不受影響）。這些詞仍可從候選窗正常選字打出；使用者自訂詞庫不受過濾。
+
 ## 6.3.2
 
 - **macOS：左 Shift 中／英切換浮動提示視窗**（SYL-11）：
