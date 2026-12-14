@@ -56,7 +56,7 @@ The core returns text. It does not draw.
 
 | Concern | Core | fcitx5 (today) | IBus (later) | IMK (later) |
 |---|---|---|---|---|
-| Candidate UI | strings, labels, kind | `ChewingCandidateList`, horizontal/vertical, arrow cursor | IBus lookup table | `IMKCandidates` or an AppKit panel. No Qt, no shared UI toolkit |
+| Candidate UI | strings, labels, kind | `ChewingCandidateList`, horizontal/vertical, arrow cursor | IBus lookup table | AppKit panel (`CandidateWindow`). No Qt, no shared UI toolkit |
 | Preedit | UTF-8, caret, bopomofo span | client preedit vs. the fcitx preedit, underline / highlight | IBus preedit attributes | `setMarkedText` |
 | Settings | setters only | fcitx config (the `Plus:` keys) | IBus config or a GSettings schema | `NSUserDefaults` / a SwiftUI settings window |
 | Password field | `chewing_plus_set_sensitive` | `CapabilityFlag::PasswordOrSensitive` | `IBUS_INPUT_PURPOSE_PASSWORD` (and PIN) | do not attach the IM to `NSSecureTextField`; if a client still asks, set sensitive |

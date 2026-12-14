@@ -12,7 +12,7 @@ The fcitx5 addon is not part of this build.
 
 | Path | Role |
 |---|---|
-| `macos/ChewingPlus/ChewingPlusInputController.swift` | IMK controller: marked text, `IMKCandidates`, digit selection, English toggle via the core, secure input, push-to-talk / push-to-translate |
+| `macos/ChewingPlus/ChewingPlusInputController.swift` | IMK controller: marked text, candidate panel (`CandidateWindow`, an AppKit panel), digit selection, English toggle via the core, secure input, push-to-talk / push-to-translate |
 | `macos/ChewingPlus/Shortcuts.swift` | 「快速鍵…」window: dictation (default Right Option), translation (default Right Command) and English (Right Shift) use the same recorder; warns if two of them collide |
 | `macos/ChewingPlus/Info.plist` | Bundle id `im.chewing.inputmethod.ChewingPlus`, IMK keys, microphone usage string |
 | `macos/ChewingPlus/main.swift` | `IMKServer` named `ChewingPlus_Connection` |
@@ -197,6 +197,6 @@ Do these in order. Stop at the first failure and note the exact message.
 
 - `swiftc` linking the `.app` (this environment is Linux).
 - CoreAudio capture and the microphone prompt.
-- IMKCandidates placement and secure-input fields.
+- Candidate panel placement and secure-input fields.
 - launchctl bootstrap.
 - Developer ID notarization (no credential in CI).

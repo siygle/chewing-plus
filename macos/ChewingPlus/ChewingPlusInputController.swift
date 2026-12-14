@@ -5,7 +5,8 @@ import os.log
 
 private let imLog = OSLog(subsystem: "im.chewing.inputmethod.ChewingPlus", category: "controller")
 
-/// Native InputMethodKit controller. Drawing is IMKCandidates (AppKit).
+/// Native InputMethodKit controller. Drawing is AppKit panels (CandidateWindow,
+/// HintWindow).
 /// Composition is libchewing-plus-core. Voice is a version-1 client of the
 /// voxkit launchd helper. This process does not load a model.
 /// The Objective-C name matches InputMethodServerControllerClass.
@@ -43,12 +44,6 @@ final class ChewingPlusInputController: IMKInputController {
     /// in a chord) and are cancelled instead of transcribed.
     private static let voiceMinHold: TimeInterval = 0.25
     private var shortcutObserver: NSObjectProtocol?
-    /// One candidate panel for the process. IMKServer keeps a raw pointer
-    /// to the panel it last showed; a per-controller panel is freed with its
-    /// controller and the server then messages a dead object (crashes in
-    /// _serverGetsFirstShotAtWindowEvents and deactivateServer).
-    private static var sharedPanel: IMKCandidates?
-    private var panel: IMKCandidates? { Self.sharedPanel }
     private var lastClient: IMKTextInput?
     private var commitHook: chewing_plus_callbacks?
     private var sensitive = false
@@ -70,12 +65,6 @@ final class ChewingPlusInputController: IMKInputController {
     override init!(server: IMKServer!, delegate: Any!, client: Any!) {
         super.init(server: server, delegate: delegate, client: client)
         voxkit_client_init(voice)
-        if Self.sharedPanel == nil {
-            let made = IMKCandidates(server: server,
-                                     panelType: kIMKSingleColumnScrollingCandidatePanel)
-            made?.setSelectionKeys(["1", "2", "3", "4", "5", "6", "7", "8", "9"])
-            Self.sharedPanel = made
-        }
         shortcutObserver = NotificationCenter.default.addObserver(
             forName: .chewingPlusShortcutsChanged, object: nil, queue: .main
         ) { [weak self] _ in
@@ -280,32 +269,11 @@ final class ChewingPlusInputController: IMKInputController {
         return consumed
     }
 
-    override func candidateSelected(_ candidateString: NSAttributedString!) {
-        guard let session, let raw = candidateString?.string else { return }
-        let count = chewing_plus_candidate_count(session)
-        var index: Int32 = 0
-        while index < count {
-            if let text = chewing_plus_candidate(session, index), String(cString: text) == raw {
-                chewing_plus_select(session, index)
-                publish(session)
-                return
-            }
-            index += 1
-        }
-    }
-
-    override func candidates(_ sender: Any!) -> [Any]! {
-        guard let session else { return [] }
-        var list: [String] = []
-        let count = chewing_plus_candidate_count(session)
-        var index: Int32 = 0
-        while index < count {
-            if let text = chewing_plus_candidate(session, index) {
-                list.append(String(cString: text))
-            }
-            index += 1
-        }
-        return list
+    /// A click on a row of CandidateWindow.
+    private func selectCandidate(_ index: Int) {
+        guard let session, index < chewing_plus_candidate_count(session) else { return }
+        chewing_plus_select(session, Int32(index))
+        publish(session)
     }
 
     /// Take a session from the pool for this client. IMK creates a
@@ -334,7 +302,7 @@ final class ChewingPlusInputController: IMKInputController {
             hasMarkedText = false
         }
         if panelShown {
-            panel?.hide()
+            CandidateWindow.shared.hide()
             panelShown = false
         }
         var empty = chewing_plus_callbacks(commit: nil, updated: nil, user: nil)
@@ -443,11 +411,16 @@ final class ChewingPlusInputController: IMKInputController {
         }
         HintWindow.shared.showSuggestions(Self.suggestions(session), client: lastClient)
         if view.candidate_count > 0 {
-            panel?.update()
-            panel?.show(kIMKLocateCandidatesBelowHint)
+            var rows: [(label: String, text: String)] = []
+            for index in 0..<view.candidate_count {
+                rows.append((String(cString: chewing_plus_candidate_label(session, index)),
+                             String(cString: chewing_plus_candidate(session, index))))
+            }
+            CandidateWindow.shared.onSelect = { [weak self] in self?.selectCandidate($0) }
+            CandidateWindow.shared.show(rows, client: lastClient)
             panelShown = true
         } else if panelShown {
-            panel?.hide()
+            CandidateWindow.shared.hide()
             panelShown = false
         }
     }
@@ -822,7 +795,7 @@ final class ChewingPlusInputController: IMKInputController {
         HintWindow.shared.show("", client: nil)
         HintWindow.shared.showSuggestions([], client: nil)
         if panelShown {
-            panel?.hide()
+            CandidateWindow.shared.hide()
             panelShown = false
         }
     }
@@ -1312,6 +1285,82 @@ final class HintWindow {
                                    width: size.width, height: size.height), display: true)
         }
         window.orderFront(nil)
+    }
+
+    /// Where the hint is drawn, so the candidate list can sit below it.
+    var visibleFrame: NSRect? { window.isVisible ? window.frame : nil }
+}
+
+/// Candidate list under the caret (below the hint, when one is shown).
+/// Replaces IMKCandidates, which drew some rows blank, label and all, and
+/// numbered rows itself instead of using the core's labels ("⇧1" in Plus
+/// panels).
+final class CandidateWindow {
+    static let shared = CandidateWindow()
+    var onSelect: ((Int) -> Void)?
+    private let window: NSPanel
+    private let stack = NSStackView()
+    private var rows: [Row] = []
+
+    private final class Row: NSTextField {
+        var index = 0
+        var onClick: ((Int) -> Void)?
+        // The panel never becomes key, so the first click must count.
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func mouseDown(with event: NSEvent) { onClick?(index) }
+    }
+
+    private init() {
+        window = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: true)
+        window.level = .popUpMenu
+        window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        window.hidesOnDeactivate = false
+        window.hasShadow = true
+        window.isOpaque = false
+        window.backgroundColor = NSColor.windowBackgroundColor.withAlphaComponent(0.97)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 2
+        stack.edgeInsets = NSEdgeInsets(top: 4, left: 8, bottom: 4, right: 10)
+        window.contentView = stack
+    }
+
+    func show(_ list: [(label: String, text: String)], client: IMKTextInput?) {
+        while rows.count < list.count {
+            let row = Row(labelWithString: "")
+            row.font = NSFont.systemFont(ofSize: 18)
+            row.onClick = { [weak self] in self?.onSelect?($0) }
+            stack.addArrangedSubview(row)
+            rows.append(row)
+        }
+        let labelFont = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        for (i, row) in rows.enumerated() {
+            guard i < list.count else {
+                row.isHidden = true
+                continue
+            }
+            let text = NSMutableAttributedString(
+                string: list[i].label,
+                attributes: [.foregroundColor: NSColor.secondaryLabelColor, .font: labelFont])
+            text.append(NSAttributedString(string: list[i].text))
+            row.attributedStringValue = text
+            row.index = i
+            row.isHidden = false
+        }
+        let size = stack.fittingSize
+        guard var frame = CaretAnchor.frame(for: size, client: client, fallbackToMouse: true) else {
+            return
+        }
+        if let hint = HintWindow.shared.visibleFrame, frame.intersects(hint) {
+            frame.origin.y = hint.minY - size.height - 2
+        }
+        window.setFrame(frame, display: true)
+        window.orderFrontRegardless()
+    }
+
+    func hide() {
+        window.orderOut(nil)
     }
 }
 
