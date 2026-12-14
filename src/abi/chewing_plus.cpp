@@ -725,8 +725,6 @@ struct Session {
         if (pageSize <= 0) {
             return;
         }
-        // fcitx still asks Plus for an emoji row when libchewing's own
-        // candidate window is closed (TotalPage == 0). The row is the list.
         if (chewing_cand_TotalPage(c) > 0) {
             const int curPage = chewing_cand_CurrentPage(c);
             const int total = chewing_cand_TotalChoice(c);
@@ -798,19 +796,6 @@ struct Session {
                     index++;
                 }
             }
-        }
-        if (sensitive) {
-            return;
-        }
-        if (auto extra = plus.emojiForCandidates(c)) {
-            Candidate cand;
-            cand.text = extra->first;
-            cand.kind = CHEWING_PLUS_CAND_EMOJI;
-            cand.index = -1;
-            cand.label = "☺ ";
-            auto pos = std::min<size_t>(2, cands.size());
-            cands.insert(cands.begin() + static_cast<long>(pos),
-                         std::move(cand));
         }
     }
 
@@ -927,13 +912,6 @@ struct Session {
         if (auto text = CommitOf(c); !text.empty()) {
             commitText(text);
         }
-    }
-
-    void selectEmoji(ChewingContext *c, const std::string &text) {
-        chewing_cand_close(c);
-        chewing_clean_bopomofo_buf(c);
-        chewing_clean_preedit_buf(c);
-        commitText(text);
     }
 
     int handle(const chewing_plus_key_event &ev) {
@@ -1060,29 +1038,6 @@ struct Session {
         if (plus.panel().active()) {
             refresh();
             return 1;
-        }
-
-        // With only a Plus emoji row showing, fcitx gives Up/Down/Page to
-        // that list instead of opening libchewing phrase selection (which
-        // would clamp the cursor and hide the row). The highlight itself
-        // stays in the frontend; select() picks the row.
-        const bool navigation = ev.key == CHEWING_PLUS_KEY_UP ||
-                                ev.key == CHEWING_PLUS_KEY_DOWN ||
-                                ev.key == CHEWING_PLUS_KEY_LEFT ||
-                                ev.key == CHEWING_PLUS_KEY_RIGHT ||
-                                ev.key == CHEWING_PLUS_KEY_PAGE_UP ||
-                                ev.key == CHEWING_PLUS_KEY_PAGE_DOWN;
-        if (navigation && chewing_cand_TotalPage(c) <= 0) {
-            bool plusOnly = !cands.empty();
-            for (const auto &cand : cands) {
-                if (cand.kind != CHEWING_PLUS_CAND_EMOJI) {
-                    plusOnly = false;
-                }
-            }
-            if (plusOnly) {
-                refresh();
-                return 1;
-            }
         }
 
         const char trackAscii = (!ctrl && ascii > 0x20 && ascii < 0x7f)
@@ -1318,9 +1273,7 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
         ParseInt(st[k].c_str(), n);
         return n;
     };
-    if (key == "emoji") {
-        chewing_plus_set_emoji(session, on("emoji"));
-    } else if (key == "calculator") {
+    if (key == "calculator") {
         chewing_plus_set_calculator(session, on("calculator"));
     } else if (key == "space_letters" || key == "space_digits") {
         chewing_plus_set_spacing(session, on("space_letters"),
@@ -1590,16 +1543,6 @@ void chewing_plus_select_suggestion(chewing_plus_session *session, int index) {
     auto *s = S(session);
     s->selectSuggestion(s->raw(), index);
     s->refresh();
-}
-
-void chewing_plus_set_emoji(chewing_plus_session *session, int enabled) {
-    if (!session) {
-        return;
-    }
-    auto *s = S(session);
-    s->opt.emoji = enabled != 0;
-    s->settings["emoji"] = s->opt.emoji ? "1" : "0";
-    s->applyOptions();
 }
 
 void chewing_plus_set_calculator(chewing_plus_session *session, int enabled) {
@@ -1942,8 +1885,6 @@ void chewing_plus_select(chewing_plus_session *session, int index) {
     if (cand.kind == CHEWING_PLUS_CAND_PANEL) {
         s->plus.select(c, cand.index,
                        [s](const std::string &t) { s->commitText(t); });
-    } else if (cand.kind == CHEWING_PLUS_CAND_EMOJI) {
-        s->selectEmoji(c, cand.text);
     } else {
         s->selectChewing(c, cand.index, cand.text);
         s->commitAtOpeningBracket();

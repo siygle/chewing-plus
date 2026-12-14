@@ -105,8 +105,8 @@ enum {
 
 enum {
     CHEWING_PLUS_CAND_CHEWING = 0, /* a libchewing choice on the current page */
-    CHEWING_PLUS_CAND_EMOJI = 1,   /* Plus emoji appended to that page */
-    CHEWING_PLUS_CAND_PANEL = 2    /* calculator / shortcode / English panel */
+    /* 1 was the emoji row on a chewing page; removed. */
+    CHEWING_PLUS_CAND_PANEL = 2 /* calculator / shortcode / English panel */
 };
 
 /*
@@ -239,8 +239,6 @@ CHEWING_PLUS_API void
 chewing_plus_select_suggestion(chewing_plus_session *session, int index);
 
 /* All Plus features default off, matching the fcitx5 addon. */
-CHEWING_PLUS_API void chewing_plus_set_emoji(chewing_plus_session *session,
-                                             int enabled);
 CHEWING_PLUS_API void chewing_plus_set_calculator(chewing_plus_session *session,
                                                   int enabled);
 CHEWING_PLUS_API void chewing_plus_set_spacing(chewing_plus_session *session,
@@ -408,7 +406,7 @@ enum {
 };
 
 typedef struct chewing_plus_setting_info {
-    const char *key;           /* "emoji" */
+    const char *key;           /* "calculator" */
     int type;                  /* CHEWING_PLUS_SETTING_* */
     const char *default_value; /* "0", "300", ";;" */
     const char *label_en;

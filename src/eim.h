@@ -191,8 +191,6 @@ FCITX_CONFIGURATION(
     ChewingLayoutOption Layout{this, "Layout", _("Keyboard Layout"),
                                ChewingLayout::Default};
     // Plus features (all off by default).
-    Option<bool> PlusEmoji{this, "PlusEmoji", _("Plus: Emoji suggestions"),
-                           false};
     Option<bool> PlusCalculator{this, "PlusCalculator",
                                 _("Plus: Calculator (=)"), false};
     Option<bool> PlusSpaceLetters{

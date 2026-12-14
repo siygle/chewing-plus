@@ -27,7 +27,6 @@
 namespace chewing_plus {
 
 struct Options {
-    bool emoji = false;          // emoji after phrases (開心 -> 開心😊)
     bool calculator = false;     // "=" on an empty buffer
     bool spaceLetters = false;   // 你好Linux -> 你好 Linux
     bool spaceDigits = false;    // 第5章 -> 第 5 章
@@ -105,11 +104,6 @@ public:
 
     // Select candidate i of the open panel.
     void select(ChewingContext *ctx, int i, const Commit &commit);
-
-    // Candidate list for a Chewing candidate window: Plus may append an emoji
-    // choice. Returns the extra (display, commit) entry, if any.
-    std::optional<std::pair<std::string, std::string>>
-    emojiForCandidates(ChewingContext *ctx) const;
 
     // Text shown under the preedit while typing Zhuyin, or "".
     std::string englishHint(ChewingContext *ctx) const;

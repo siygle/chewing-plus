@@ -628,7 +628,7 @@ static void test_flush_and_page(void) {
 static void test_settings(void) {
     chewing_plus_setting_info info;
     int i, n = chewing_plus_setting_count();
-    int seen_emoji = 0;
+    int seen_calculator = 0;
     const char *got;
     check(n >= 15, "settings table has entries");
     for (i = 0; i < n; i++) {
@@ -636,12 +636,13 @@ static void test_settings(void) {
                   info.key[0] && info.default_value && info.label_zh &&
                   info.label_zh[0],
               "setting row is complete");
-        if (strcmp(info.key, "emoji") == 0) {
-            seen_emoji = info.type == CHEWING_PLUS_SETTING_BOOL &&
-                         strcmp(info.default_value, "0") == 0;
+        if (strcmp(info.key, "calculator") == 0) {
+            seen_calculator = info.type == CHEWING_PLUS_SETTING_BOOL &&
+                              strcmp(info.default_value, "0") == 0;
         }
+        check(strcmp(info.key, "emoji") != 0, "no emoji candidate setting");
     }
-    check(seen_emoji, "emoji is a bool, off by default");
+    check(seen_calculator, "calculator is a bool, off by default");
     got = chewing_plus_get_setting(session, "voice_translate");
     check(got && strcmp(got, "0") == 0, "voice translation is off by default");
     got = chewing_plus_get_setting(session, "voice_translate_to");
@@ -650,7 +651,7 @@ static void test_settings(void) {
 
     check(chewing_plus_set_setting(session, "no_such_key", "1") == 0,
           "unknown key ignored");
-    check(chewing_plus_set_setting(session, "emoji", "maybe") == 0,
+    check(chewing_plus_set_setting(session, "calculator", "maybe") == 0,
           "bad bool ignored");
     check(chewing_plus_set_setting(session, "page_size", "x") == 0,
           "bad int ignored");
@@ -824,18 +825,6 @@ static void test_fuzzy_user_dict(const char *sys) {
               "fuzzy user dict: ㄕㄜˋ candidates remain single chars");
         session = saved;
         chewing_plus_free(ud_session);
-    }
-}
-
-static void test_emoji_candidate(void) {
-    int found;
-    reset();
-    type_text("d9 vup ");
-    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
-    found = cand_has("開心😊");
-    check(found, "開心😊 offered among candidates");
-    if (!found) {
-        dump_cands();
     }
 }
 
@@ -1351,7 +1340,6 @@ int main(void) {
     chewing_plus_set_callbacks(session, &cb);
     chewing_plus_set_data_paths(session, PLUS_EMOJI_PATH, "", PLUS_ENGLISH_PATH,
                                 "");
-    chewing_plus_set_emoji(session, 1);
     chewing_plus_set_calculator(session, 1);
     chewing_plus_set_spacing(session, 1, 1);
     chewing_plus_set_emoji_shortcode(session, 1, ";;", 300);
@@ -1376,7 +1364,6 @@ int main(void) {
     test_settings();
     test_fuzzy_and_live();
     test_fuzzy_user_dict(sys);
-    test_emoji_candidate();
     test_sensitive();
     test_adaptive_and_shift_pick(sys);
     test_paste_commits();

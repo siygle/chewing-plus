@@ -111,7 +111,7 @@ only until the next call on that session.
 | `chewing_plus_preedit` | full preedit, caret byte offset, bopomofo highlight span |
 | `chewing_plus_aux` | libchewing aux, else the English hint |
 | `chewing_plus_panel` / `chewing_plus_panel_input` | `NONE`, `CALCULATOR`, `EMOJI`, `ENGLISH`, and the text typed into it |
-| `chewing_plus_candidate*` | current page: chewing choices, an emoji row inserted at position 2 when Plus offers one, or the panel's own rows (at most 9). The emoji row is also offered when libchewing's own candidate window is closed, which is what the fcitx addon does. While that row is the whole list, Up/Down/Left/Right/Page are not forwarded to libchewing (they would open phrase selection, clamp the cursor, and drop the row). The highlighted index stays in the frontend; `chewing_plus_select` commits it. |
+| `chewing_plus_candidate*` | current page: chewing choices, or the panel's own rows (at most 9). The highlighted index stays in the frontend; `chewing_plus_select` commits it. |
 | `chewing_plus_take_commit` | text committed since the previous take, concatenated |
 
 `chewing_plus_set_callbacks` can also deliver each commit as it happens
@@ -135,7 +135,6 @@ user file overrides. Turning a feature on reloads the files currently set.
 
 | Setter | Feature |
 |---|---|
-| `chewing_plus_set_emoji` | emoji row on the candidate page |
 | `chewing_plus_set_calculator` | `=` on an empty buffer |
 | `chewing_plus_set_spacing` | spaces between Han and letters / digits |
 | `chewing_plus_set_emoji_shortcode` | prefix (`;;` by default) and double-tap window |
@@ -147,7 +146,7 @@ user file overrides. Turning a feature on reloads the files currently set.
 
 `chewing_plus_set_sensitive(session, 1)` is the disabled state:
 
-- Plus does not see keys (no calculator, shortcode, English, hint, emoji row)
+- Plus does not see keys (no calculator, shortcode, English, hint)
 - an open Plus panel is closed
 - Right Shift double-tap and `chewing_plus_toggle_english` do nothing
 - `chewing_plus_insert_text` does nothing

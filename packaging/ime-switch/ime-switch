@@ -84,7 +84,7 @@ insert_top_level() {  # file, lines...
 
 chew_seed_plus() {  # first time only: turn the Plus features on
   [[ -f $chew_conf ]] && grep -q '^Plus' "$chew_conf" && return 0
-  insert_top_level "$chew_conf" PlusEmoji=True PlusCalculator=True \
+  insert_top_level "$chew_conf" PlusCalculator=True \
     PlusSpaceLetters=True PlusSpaceDigits=True PlusEmojiShortcode=True \
     PlusEnglish=True PlusEnglishHint=True
   echo "新酷音 Plus features enabled in $chew_conf (first switch only)"

@@ -942,7 +942,7 @@ enum Settings {
 
     /// macOS defaults that differ from the core's.
     private static let macDefaults: [String: String] = [
-        "emoji": "1", "calculator": "1", "space_letters": "1", "space_digits": "1",
+        "calculator": "1", "space_letters": "1", "space_digits": "1",
         "shortcode": "1", "english": "1", "english_hint_commit": "1",
         "suggestions": "1", "adaptive_suggestions": "1",
         "shift_toggle": "1", "fuzzy": "1", "live_chars": "1",
@@ -989,7 +989,7 @@ enum Settings {
         guard !migrated else { return }
         migrated = true
         let old: [(String, [String])] = [
-            ("emoji", ["emoji"]), ("calculator", ["calculator"]),
+            ("calculator", ["calculator"]),
             ("space", ["space_letters", "space_digits"]),
             ("shortcode", ["shortcode"]), ("english", ["english"]),
             ("englishHintCommit", ["english_hint_commit"]),

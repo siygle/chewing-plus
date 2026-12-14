@@ -388,24 +388,6 @@ void ChewingPlus::select(ChewingContext *ctx, int i, const Commit &commit) {
     }
 }
 
-std::optional<std::pair<std::string, std::string>>
-ChewingPlus::emojiForCandidates(ChewingContext *ctx) const {
-    if (!options_.emoji || chewing_cand_CurrentPage(ctx) != 0) {
-        return std::nullopt;
-    }
-    std::string buffer = Buffer(ctx);
-    if (buffer.empty() || !Zuin(ctx).empty() ||
-        static_cast<size_t>(chewing_cursor_Current(ctx)) < CodePoints(buffer)) {
-        return std::nullopt;
-    }
-    auto emoji = EmojiForText(buffer);
-    if (emoji.empty()) {
-        return std::nullopt;
-    }
-    // Shown and committed as the whole composition plus the emoji.
-    return std::make_pair(emoji.front(), emoji.front());
-}
-
 void ChewingPlus::afterChewingKey(ChewingContext *ctx, char ascii,
                                   bool isBackspace) {
     const std::string zuin = Zuin(ctx);

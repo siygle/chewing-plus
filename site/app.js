@@ -53,9 +53,9 @@
       "f.english.or": "或",
       "f.english.rshift": "右 Shift ×2",
       "f.english.hintNote": "直接把英文當注音打也會自動偵測",
-      "f.emoji.title": "Emoji 候選與 1,900+ 短碼",
+      "f.emoji.title": "Emoji 1,900+ 短碼",
       "f.emoji.desc":
-        "打「開心」按 <kbd>↓</kbd> 直接帶出「開心😊」；連按兩下 <kbd>;</kbd> 就能用 GitHub / Slack 風格短碼搜尋超過 1,900 個表情符號，並支援自訂詞表。",
+        "連按兩下 <kbd>;</kbd> 就能用 GitHub / Slack 風格短碼搜尋超過 1,900 個表情符號，並支援自訂詞表。",
       "f.calc.title": "即時計算機",
       "f.calc.desc":
         '組字區為空時按 <kbd>=</kbd> 直接輸入四則算式，按 <kbd>Enter</kbd> 輸出結果。支援 <code class="inline-code">+ - * / % ( )</code> 與小數。',
@@ -174,9 +174,9 @@
       "f.english.or": "or",
       "f.english.rshift": "Right Shift ×2",
       "f.english.hintNote": "Detects English words even if typed straight in Zhuyin",
-      "f.emoji.title": "Emoji Candidates & 1,900+ Shortcodes",
+      "f.emoji.title": "1,900+ Emoji Shortcodes",
       "f.emoji.desc":
-        "Type a common phrase like 開心 and press <kbd>↓</kbd> for 開心😊, or double-tap <kbd>;</kbd> to search 1,900+ GitHub/Slack shortcodes with user-customizable overrides.",
+        "Double-tap <kbd>;</kbd> to search 1,900+ GitHub/Slack shortcodes with user-customizable overrides.",
       "f.calc.title": "Inline Calculator",
       "f.calc.desc":
         'Press <kbd>=</kbd> on an empty buffer, type any math expression, and hit <kbd>Enter</kbd> to commit the result. Supports <code class="inline-code">+ - * / % ( )</code> and decimals.',

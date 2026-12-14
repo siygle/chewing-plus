@@ -9,14 +9,13 @@
  * all of them get it.
  *
  * SETTING(key, type, default, label_en, label_zh)
- *   key       stable name used in config files ("emoji")
+ *   key       stable name used in config files ("calculator")
  *   type      BOOL, INT or STRING
  *   default   "1"/"0", a number, or a string
  *
  * Defaults are the core's; a frontend may ship different defaults for its
  * users (macOS turns the Plus features on) but must pass them explicitly.
  */
-SETTING(emoji, BOOL, "0", "Emoji suggestions", "候選字顯示 Emoji")
 SETTING(calculator, BOOL, "0", "Calculator (=)", "計算機（=）")
 SETTING(space_letters, BOOL, "0",
         "Space between Chinese and ASCII letters", "中英文之間自動加空格")

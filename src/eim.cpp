@@ -249,7 +249,7 @@ private:
     int index_;
 };
 
-// The core's candidate list: a libchewing page (with the Plus emoji), or a
+// The core's candidate list: a libchewing page, or a
 // Plus panel (calculator, emoji shortcode, English).
 class ChewingCandidateList : public CandidateList,
                              public PageableCandidateList,
@@ -634,7 +634,6 @@ void ChewingEngine::populateConfig() {
         emojiUser.c_str(), builtIn("data/chewing-plus-english.txt").c_str(),
         englishUser.c_str());
 
-    set("emoji", flag(*config_.PlusEmoji));
     set("calculator", flag(*config_.PlusCalculator));
     set("space_letters", flag(*config_.PlusSpaceLetters));
     set("space_digits", flag(*config_.PlusSpaceDigits));

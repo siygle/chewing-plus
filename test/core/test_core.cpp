@@ -95,13 +95,6 @@ void testNeedsSpaceBeforeEnglish() {
           "truncated UTF-8: none, no crash");
 }
 
-void testEmojiForText() {
-    auto emoji = chewing_plus::EmojiForText("今天開心");
-    check(!emoji.empty() && emoji.front() == "今天開心😊",
-          "emoji candidate for 開心");
-    check(chewing_plus::EmojiForText("你好").empty(), "no emoji for 你好");
-}
-
 void testShortcodes() {
     chewing_plus::EmojiShortcodes codes;
     check(codes.load(PLUS_EMOJI_PATH) > 1000, "built-in shortcodes load");
@@ -450,7 +443,6 @@ void testAdaptivePhrasesAndOverlay() {
 int main() {
     testCalculator();
     testAutoSpace();
-    testEmojiForText();
     testShortcodes();
     testEnglish();
     testNeedsSpaceBeforeEnglish();

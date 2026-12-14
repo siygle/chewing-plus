@@ -19,7 +19,6 @@ bool NeedsSpaceBeforeEnglish(const std::string &preceding);
 // True when `text` ends with a full-width opening bracket or quote
 // (「『（【《〈〔｛“‘), the start of a quoted or bracketed span.
 bool EndsWithOpeningBracket(const std::string &text);
-std::vector<std::string> EmojiForText(const std::string &text);
 
 } // namespace chewing_plus
 #endif

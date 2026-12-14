@@ -48,7 +48,6 @@ void testPlus(Instance *instance) {
         FCITX_ASSERT(chewing);
         RawConfig config;
         config.setValueByPath("Layout", "Default Keyboard");
-        config.setValueByPath("PlusEmoji", "True");
         config.setValueByPath("PlusCalculator", "True");
         config.setValueByPath("PlusSpaceLetters", "True");
         config.setValueByPath("PlusSpaceDigits", "True");
@@ -298,16 +297,6 @@ void testPlus(Instance *instance) {
         tapAt(4, 10);
         check(preedit() == "[EN] ",
               "double tap across stamp wrap, got " + preedit());
-
-        // --- emoji suggestion after phrase (開心 = d9 vup)
-        reset();
-        type("d9 vup ");
-        key(Key(FcitxKey_Down));
-        bool found = false;
-        for (int i = 0; i < 5; i++) {
-            found |= cand(i) == "開心😊";
-        }
-        check(found, "開心😊 offered among candidates");
 
         // --- phrase suggestions: 中華 (5j/ cj86) lists 中華民國, Shift+N picks
         reset();

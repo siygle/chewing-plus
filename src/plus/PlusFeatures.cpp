@@ -211,20 +211,4 @@ bool EndsWithOpeningBracket(const std::string &text) {
     }
     return false;
 }
-std::vector<std::string> EmojiForText(const std::string &text) {
-    // Small curated Traditional Chinese defaults; no private/proprietary data.
-    static const std::vector<std::pair<std::string, std::string>> entries = {
-        {"開心", "😊"}, {"高興", "😊"}, {"哈哈", "😂"}, {"笑死", "🤣"},
-        {"難過", "😢"}, {"傷心", "😭"}, {"生氣", "😠"}, {"無言", "😑"},
-        {"尷尬", "😅"}, {"害羞", "☺️"},  {"謝謝", "🙏"}, {"感謝", "🙏"},
-        {"讚", "👍"},   {"加油", "💪"}, {"恭喜", "🎉"}, {"生日快樂", "🎂"},
-        {"愛你", "❤️"},  {"早安", "☀️"},  {"晚安", "🌙"}, {"咖啡", "☕"},
-        {"台灣", "🇹🇼"}, {"臺灣", "🇹🇼"}, {"火鍋", "🍲"}};
-    std::vector<std::string> result;
-    for (const auto &[word, emoji] : entries) {
-        if (text.ends_with(word))
-            result.push_back(text + emoji);
-    }
-    return result;
-}
 } // namespace chewing_plus

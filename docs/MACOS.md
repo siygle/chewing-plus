@@ -29,7 +29,7 @@ The fcitx5 addon is not part of this build.
 
 Plus features stay off unless `CHEWING_PLUS_FEATURES` (or
 `CHEWING_PLUS_IBUS_FEATURES`) contains the same tokens as the IBus engine:
-`emoji`, `calculator`, `space`, `shortcode`, `english`.
+`calculator`, `space`, `shortcode`, `english`.
 
 ## Build on a Mac
 
@@ -162,7 +162,7 @@ Do these in order. Stop at the first failure and note the exact message.
    TextEdit window.
 7. Type `su3cl3` (standard bopomofo). The marked text becomes `你好`.
    Return commits `你好` and clears the marked text.
-8. `export CHEWING_PLUS_FEATURES=emoji,calculator,space,shortcode,english`
+8. `export CHEWING_PLUS_FEATURES=calculator,space,shortcode,english`
    before launching, or set that in the app's environment, then:
    - empty field, `=1+2*3`, Return commits `7`
    - `;;thumbsup` then Space commits 👍
