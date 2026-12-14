@@ -405,8 +405,8 @@ struct Session {
     void applyAdaptiveOptions() {
         ChewingContext *c = raw();
         const bool active = adaptiveSuggestions && !sensitive;
-        chewing_set_autoLearn(c, active ? AUTOLEARN_ENABLED
-                                        : AUTOLEARN_DISABLED);
+        chewing_set_autoLearn(c,
+                              active ? AUTOLEARN_ENABLED : AUTOLEARN_DISABLED);
         chewing_config_set_int(c, "chewing.sort_candidates_by_frequency",
                                active ? 1 : 0);
     }
@@ -734,8 +734,7 @@ struct Session {
             bool ranked = false;
             if (hist && total > 1) {
                 const int limit = std::min(total, 500);
-                const int64_t nowSec =
-                    chewing_plus::UserHistory::nowSeconds();
+                const int64_t nowSec = chewing_plus::UserHistory::nowSeconds();
                 struct RankedCand {
                     int globalIdx = 0;
                     std::string text;
@@ -760,11 +759,11 @@ struct Session {
                     all.push_back({i, std::move(txt), base + b});
                 }
                 if (anyBoost) {
-                    std::stable_sort(all.begin(), all.end(),
-                                     [](const RankedCand &a,
-                                        const RankedCand &b) {
-                                         return a.score > b.score + 1e-9;
-                                     });
+                    std::stable_sort(
+                        all.begin(), all.end(),
+                        [](const RankedCand &a, const RankedCand &b) {
+                            return a.score > b.score + 1e-9;
+                        });
                     const int start = curPage * pageSize;
                     const int end = std::min(start + pageSize, limit);
                     for (int i = start; i < end; ++i) {

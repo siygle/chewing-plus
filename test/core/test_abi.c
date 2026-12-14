@@ -1213,7 +1213,7 @@ static void test_candidate_highlight(void) {
               v.highlight_length == 0,
           "Esc clears candidate highlight");
 
-    /* Move cursor left onto 你 and open candidates: highlights 你 (bytes 0..3). */
+    /* Cursor left onto 你, open candidates: highlights 你 (bytes 0..3). */
     tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
     tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
@@ -1292,10 +1292,10 @@ static void test_candidate_adaptive_ranking(const char *sys) {
                 break;
             }
         }
-        check(new_idx == 0,
-              "learned candidate ranks #1 in candidate list");
+        check(new_idx == 0, "learned candidate ranks #1 in candidate list");
 
-        /* Turning adaptive_suggestions off stops sorting candidates by history. */
+        /* Turning adaptive_suggestions off stops sorting candidates by history.
+         */
         chewing_plus_set_setting(s, "adaptive_suggestions", "0");
         reset();
         type_text("su3");
