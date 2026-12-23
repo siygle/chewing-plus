@@ -133,6 +133,147 @@ enum ShortcutsTests {
             check(!tap.onFlagsChanged(watchedKeyCode: 60, eventKeyCode: 60, flags: none, timestamp: 9.20), "reset clears pending first tap")
         }
 
+        let rOpt = Shortcut(keyCode: 61, modifiers: 0, isModifierOnly: true)
+        let rCmd = Shortcut(keyCode: 54, modifiers: 0, isModifierOnly: true)
+        let combo = Shortcut(keyCode: 49, modifiers: NSEvent.ModifierFlags([.control, .option]).rawValue,
+                             isModifierOnly: false)
+        let rOptDown = NSEvent.ModifierFlags(
+            rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICERALTKEYMASK))
+        let rCmdDown = NSEvent.ModifierFlags(
+            rawValue: NSEvent.ModifierFlags.command.rawValue | UInt(NX_DEVICERCMDKEYMASK))
+        let cmdOptDown = NSEvent.ModifierFlags(
+            rawValue: NSEvent.ModifierFlags.option.rawValue
+                | NSEvent.ModifierFlags.command.rawValue
+                | UInt(NX_DEVICERALTKEYMASK | NX_DEVICELCMDKEYMASK))
+        let ctrlOptDown = NSEvent.ModifierFlags([.control, .option])
+
+        // 10. Hold-to-talk (lone modifier >= 0.25s).
+        do {
+            var v = VoiceShortcutTracker()
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 10.00, voice: rOpt, translate: rCmd) == .start(.voice),
+                  "hold-to-talk starts on modifier down")
+            check(v.phase == .recording, "phase is recording")
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                           isARepeat: false, timestamp: 10.50, voice: rOpt, translate: rCmd) == .stop,
+                  "hold-to-talk stops on release >= 0.25s")
+            check(v.phase == .transcribing, "phase is transcribing")
+            v.finishFromDaemon()
+            check(v.phase == .idle, "daemon finish returns to idle")
+        }
+
+        // 11. Short tap (< 0.25s) cancels cleanly, and tapping while transcribing cancels.
+        do {
+            var v = VoiceShortcutTracker()
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 20.00, voice: rOpt, translate: rCmd) == .start(.voice),
+                  "short tap starts on down")
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                           isARepeat: false, timestamp: 20.10, voice: rOpt, translate: rCmd) == .cancel,
+                  "short tap < 0.25s cancels immediately")
+            check(v.phase == .idle, "phase returns to idle after short tap")
+            // Hold to transcribe, then tap again while transcribing -> cancels immediately.
+            _ = v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                         isARepeat: false, timestamp: 22.00, voice: rOpt, translate: rCmd)
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                           isARepeat: false, timestamp: 23.00, voice: rOpt, translate: rCmd) == .stop,
+                  "hold release enters transcribing")
+            check(v.phase == .transcribing, "phase is transcribing")
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 23.50, voice: rOpt, translate: rCmd) == .cancel,
+                  "tap while transcribing cancels immediately")
+            check(v.phase == .idle, "phase is idle after cancel")
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                           isARepeat: false, timestamp: 23.58, voice: rOpt, translate: rCmd) == .consume,
+                  "release of cancel tap is consumed")
+            // Can immediately start a new round afterwards.
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 24.00, voice: rOpt, translate: rCmd) == .start(.voice),
+                  "can start again cleanly after cancel")
+        }
+
+        // 12. Stuck .recording after dropped release: second press cancels cleanly.
+        do {
+            var v = VoiceShortcutTracker()
+            _ = v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                         isARepeat: false, timestamp: 30.00, voice: rOpt, translate: rCmd)
+            // Duplicate down within 150ms (Chromium/WebKit quirk) is ignored.
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 30.02, voice: rOpt, translate: rCmd) == .consume,
+                  "duplicate initial modifier down is ignored")
+            check(v.phase == .recording, "stays recording on duplicate down")
+            // Release dropped (e.g. Hex CGEventTap), user taps key again at 31.0s.
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                           isARepeat: false, timestamp: 31.00, voice: rOpt, translate: rCmd) == .cancel,
+                  "second press after dropped release cancels stuck recording")
+            check(v.phase == .idle, "phase returns to idle")
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                           isARepeat: false, timestamp: 31.08, voice: rOpt, translate: rCmd) == .consume,
+                  "release after recovery cancel is consumed")
+        }
+
+        // 13. Chords with lone modifier never trigger or stay recording.
+        do {
+            var v = VoiceShortcutTracker()
+            check(v.handle(eventType: .flagsChanged, keyCode: 61, flags: cmdOptDown,
+                           isARepeat: false, timestamp: 50.00, voice: rOpt, translate: rCmd) == nil,
+                  "Cmd+RightOption does not start voice")
+            check(v.phase == .idle, "stays idle")
+            // Right Option pressed first, then Cmd pressed before release -> cancels.
+            _ = v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                         isARepeat: false, timestamp: 51.00, voice: rOpt, translate: rCmd)
+            check(v.handle(eventType: .flagsChanged, keyCode: 55, flags: cmdOptDown,
+                           isARepeat: false, timestamp: 51.05, voice: rOpt, translate: rCmd) == .cancel,
+                  "adding another modifier while holding cancels voice")
+            check(v.phase == .idle, "idle after chord cancel")
+        }
+
+        // 14. Combo shortcut: short tap cancels, hold transcribes, press while transcribing or stuck cancels.
+        do {
+            var v = VoiceShortcutTracker()
+            check(v.handle(eventType: .keyDown, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: false, timestamp: 60.00, voice: combo, translate: nil) == .start(.voice),
+                  "combo starts on keyDown")
+            check(v.handle(eventType: .keyDown, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: true, timestamp: 60.05, voice: combo, translate: nil) == .consume,
+                  "combo auto-repeat is consumed")
+            check(v.handle(eventType: .keyUp, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: false, timestamp: 60.12, voice: combo, translate: nil) == .cancel,
+                  "combo short tap < 0.25s cancels")
+            check(v.phase == .idle, "combo idle after short tap")
+            // Hold >= 0.25s -> transcribing -> press again cancels.
+            _ = v.handle(eventType: .keyDown, keyCode: 49, flags: ctrlOptDown,
+                         isARepeat: false, timestamp: 62.00, voice: combo, translate: nil)
+            check(v.handle(eventType: .keyUp, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: false, timestamp: 63.00, voice: combo, translate: nil) == .stop,
+                  "combo hold release stops and transcribes")
+            check(v.phase == .transcribing, "combo is transcribing")
+            check(v.handle(eventType: .keyDown, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: false, timestamp: 63.40, voice: combo, translate: nil) == .cancel,
+                  "combo press while transcribing cancels")
+            check(v.phase == .idle, "combo idle after cancel")
+            check(v.handle(eventType: .keyUp, keyCode: 49, flags: ctrlOptDown,
+                           isARepeat: false, timestamp: 63.48, voice: combo, translate: nil) == .consume,
+                  "combo cancel keyUp consumed")
+        }
+
+        // 15. Pressing translate shortcut while voice is transcribing cancels cleanly.
+        do {
+            var v = VoiceShortcutTracker()
+            _ = v.handle(eventType: .flagsChanged, keyCode: 61, flags: rOptDown,
+                         isARepeat: false, timestamp: 70.00, voice: rOpt, translate: rCmd)
+            _ = v.handle(eventType: .flagsChanged, keyCode: 61, flags: none,
+                         isARepeat: false, timestamp: 70.60, voice: rOpt, translate: rCmd)
+            check(v.phase == .transcribing, "voice transcribing")
+            check(v.handle(eventType: .flagsChanged, keyCode: 54, flags: rCmdDown,
+                           isARepeat: false, timestamp: 71.00, voice: rOpt, translate: rCmd) == .cancel,
+                  "pressing translate key while voice active cancels")
+            check(v.phase == .idle, "idle after other-key cancel")
+            check(v.handle(eventType: .flagsChanged, keyCode: 54, flags: none,
+                           isARepeat: false, timestamp: 71.08, voice: rOpt, translate: rCmd) == .consume,
+                  "release of other key consumed")
+        }
+
         if failures > 0 {
             print("SHORTCUTS TESTS FAILED (\(failures))")
             exit(1)

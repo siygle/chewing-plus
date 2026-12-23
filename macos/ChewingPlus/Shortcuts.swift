@@ -102,8 +102,290 @@ struct Shortcut: Codable, Equatable {
 
     /// keyDown of the combo with exactly these modifiers.
     func matchesCombo(_ event: NSEvent) -> Bool {
-        guard !isModifierOnly, event.type == .keyDown, event.keyCode == keyCode else { return false }
-        return event.modifierFlags.intersection(Self.relevantFlags) == flags
+        matchesCombo(eventType: event.type, keyCode: event.keyCode, flags: event.modifierFlags)
+    }
+
+    func matchesCombo(eventType: NSEvent.EventType, keyCode: UInt16,
+                      flags: NSEvent.ModifierFlags) -> Bool {
+        guard !isModifierOnly, eventType == .keyDown, keyCode == self.keyCode else { return false }
+        return flags.intersection(Self.relevantFlags) == self.flags
+    }
+}
+
+/// Recording/transcription phase for macOS voice shortcuts.
+enum VoicePhase: Equatable {
+    case idle
+    case recording
+    case transcribing
+
+    var isRecording: Bool { self == .recording }
+    var isActive: Bool { self != .idle }
+}
+
+/// Decision returned by `VoiceShortcutTracker` for a keyboard event.
+enum VoiceShortcutAction: Equatable {
+    case start(ShortcutSetting)
+    case stop
+    case cancel
+    case consume
+}
+
+/// Hold-to-talk state machine for macOS voice shortcuts.
+///
+/// - Press and hold >= `minHold` (0.25 s), then release: stop and transcribe.
+/// - Quick tap < `minHold` and release: cancel and close immediately (avoids
+///   accidental triggers and ensures a short tap never gets stuck).
+/// - While transcribing (or stuck in `.recording` after a dropped release):
+///   pressing/tapping the shortcut again immediately cancels and closes, and
+///   consumes the matching release.
+/// - Chords (another modifier pressed with a lone voice modifier) cancel
+///   `.recording` immediately.
+struct VoiceShortcutTracker {
+    var minHold: TimeInterval = 0.25
+    private static let duplicateDownThreshold: TimeInterval = 0.15
+    private static let allDeviceMasks: UInt = Shortcut.deviceModifierMasks.values.reduce(0) { $0 | $1.pair }
+
+    private(set) var phase: VoicePhase = .idle
+    private(set) var activeSetting: ShortcutSetting = .voice
+    private var startedAt: TimeInterval = -1
+    private var suppressReleaseKeyCode: UInt16?
+    private var suppressReleaseIsModifier = false
+    private var lastObservedFlags: UInt?
+
+    mutating func reset() {
+        phase = .idle
+        startedAt = -1
+        suppressReleaseKeyCode = nil
+        suppressReleaseIsModifier = false
+        lastObservedFlags = nil
+    }
+
+    /// Daemon finished the turn (final, discarded, error, or timeout).
+    /// Preserves any pending release suppression if a cancel key is still down.
+    mutating func finishFromDaemon() {
+        phase = .idle
+        startedAt = -1
+    }
+
+    /// External cancel (Esc, typing another key, password field, deactivateServer).
+    mutating func cancelExternally() {
+        phase = .idle
+        startedAt = -1
+    }
+
+    mutating func handle(_ event: NSEvent, voice: Shortcut?,
+                         translate: Shortcut?) -> VoiceShortcutAction? {
+        handle(eventType: event.type, keyCode: event.keyCode,
+               flags: event.modifierFlags,
+               isARepeat: event.type == .keyDown ? event.isARepeat : false,
+               timestamp: event.timestamp, voice: voice, translate: translate)
+    }
+
+    mutating func handle(eventType: NSEvent.EventType, keyCode: UInt16,
+                         flags: NSEvent.ModifierFlags, isARepeat: Bool,
+                         timestamp: TimeInterval, voice: Shortcut?,
+                         translate: Shortcut?) -> VoiceShortcutAction? {
+        let observed = Self.observedBits(flags)
+        let flagsUnchanged = (lastObservedFlags == observed)
+        if eventType == .flagsChanged {
+            lastObservedFlags = observed
+        }
+
+        // 1. Swallow the release belonging to a tap that just cancelled.
+        if let suppressed = suppressReleaseKeyCode {
+            if suppressReleaseIsModifier {
+                if eventType == .flagsChanged && keyCode == suppressed {
+                    if !Shortcut.isModifierDown(keyCode: suppressed, flags: flags) {
+                        suppressReleaseKeyCode = nil
+                        return .consume
+                    }
+                    if flagsUnchanged {
+                        return .consume
+                    }
+                    // Release was dropped and user pressed down again.
+                    suppressReleaseKeyCode = nil
+                }
+            } else {
+                if eventType == .keyUp && keyCode == suppressed {
+                    suppressReleaseKeyCode = nil
+                    return .consume
+                }
+                if eventType == .keyDown && keyCode == suppressed {
+                    if isARepeat { return .consume }
+                    suppressReleaseKeyCode = nil
+                }
+            }
+        }
+
+        // 2. Active session: handle the active shortcut (and cancel if the
+        //    other voice shortcut is pressed).
+        if phase.isActive {
+            let activeShortcut = (activeSetting == .voice) ? voice : translate
+            let otherShortcut = (activeSetting == .voice) ? translate : voice
+
+            if let talk = activeShortcut,
+               let action = handleActiveShortcut(talk, eventType: eventType,
+                                                 keyCode: keyCode, flags: flags,
+                                                 isARepeat: isARepeat,
+                                                 flagsUnchanged: flagsUnchanged,
+                                                 timestamp: timestamp) {
+                return action
+            }
+
+            if let other = otherShortcut,
+               matchesPress(other, eventType: eventType, keyCode: keyCode,
+                            flags: flags, isARepeat: isARepeat) {
+                phase = .idle
+                startedAt = -1
+                suppressReleaseKeyCode = other.keyCode
+                suppressReleaseIsModifier = other.isModifierOnly
+                return .cancel
+            }
+
+            // While holding a lone voice modifier, pressing any other modifier
+            // means the user is forming a chord (e.g. Right Option + Cmd).
+            if phase == .recording, let talk = activeShortcut, talk.isModifierOnly,
+               eventType == .flagsChanged {
+                if flagsUnchanged { return .consume }
+                if let watchedFlag = Shortcut.modifierKeyCodes[talk.keyCode],
+                   flags.intersection(Shortcut.relevantFlags) != watchedFlag {
+                    phase = .idle
+                    startedAt = -1
+                    return .cancel
+                }
+            }
+            return nil
+        }
+
+        // 3. Idle: start on voice or translate shortcut press.
+        let candidates: [(ShortcutSetting, Shortcut?)] = [(.voice, voice), (.translate, translate)]
+        for (setting, shortcut) in candidates {
+            guard let talk = shortcut else { continue }
+            if matchesPress(talk, eventType: eventType, keyCode: keyCode,
+                            flags: flags, isARepeat: isARepeat) {
+                phase = .recording
+                activeSetting = setting
+                startedAt = timestamp
+                return .start(setting)
+            }
+        }
+        return nil
+    }
+
+    private mutating func handleActiveShortcut(
+        _ talk: Shortcut, eventType: NSEvent.EventType, keyCode: UInt16,
+        flags: NSEvent.ModifierFlags, isARepeat: Bool, flagsUnchanged: Bool,
+        timestamp: TimeInterval
+    ) -> VoiceShortcutAction? {
+        if talk.isModifierOnly {
+            guard eventType == .flagsChanged, keyCode == talk.keyCode,
+                  let watchedFlag = Shortcut.modifierKeyCodes[talk.keyCode] else {
+                return nil
+            }
+            let down = Shortcut.isModifierDown(keyCode: talk.keyCode, flags: flags)
+            if down {
+                let held = flags.intersection(Shortcut.relevantFlags)
+                switch phase {
+                case .recording:
+                    if held != watchedFlag {
+                        phase = .idle
+                        startedAt = -1
+                        return .cancel
+                    }
+                    if flagsUnchanged && startedAt >= 0
+                        && timestamp - startedAt < Self.duplicateDownThreshold {
+                        return .consume
+                    }
+                    // Previous release was dropped; second press closes cleanly.
+                    phase = .idle
+                    startedAt = -1
+                    suppressReleaseKeyCode = talk.keyCode
+                    suppressReleaseIsModifier = true
+                    return .cancel
+                case .transcribing:
+                    if held != watchedFlag { return nil }
+                    phase = .idle
+                    startedAt = -1
+                    suppressReleaseKeyCode = talk.keyCode
+                    suppressReleaseIsModifier = true
+                    return .cancel
+                case .idle:
+                    return nil
+                }
+            }
+            // Modifier released.
+            switch phase {
+            case .recording:
+                if startedAt >= 0 && timestamp - startedAt < minHold {
+                    phase = .idle
+                    startedAt = -1
+                    return .cancel
+                }
+                phase = .transcribing
+                return .stop
+            case .transcribing:
+                return .consume
+            case .idle:
+                return nil
+            }
+        }
+
+        // Combo shortcut.
+        if talk.matchesCombo(eventType: eventType, keyCode: keyCode, flags: flags) {
+            if isARepeat { return .consume }
+            suppressReleaseKeyCode = talk.keyCode
+            suppressReleaseIsModifier = false
+            switch phase {
+            case .recording, .transcribing:
+                phase = .idle
+                startedAt = -1
+                return .cancel
+            case .idle:
+                return nil
+            }
+        }
+
+        if phase == .recording {
+            let keyReleased = eventType == .keyUp && keyCode == talk.keyCode
+            let modifierReleased = eventType == .flagsChanged && !flags.contains(talk.flags)
+            if keyReleased || modifierReleased {
+                if !keyReleased {
+                    suppressReleaseKeyCode = talk.keyCode
+                    suppressReleaseIsModifier = false
+                }
+                if startedAt >= 0 && timestamp - startedAt < minHold {
+                    phase = .idle
+                    startedAt = -1
+                    return .cancel
+                }
+                phase = .transcribing
+                return .stop
+            }
+            return nil
+        }
+
+        if eventType == .keyUp && keyCode == talk.keyCode {
+            return .consume
+        }
+        return nil
+    }
+
+    private func matchesPress(_ talk: Shortcut, eventType: NSEvent.EventType,
+                              keyCode: UInt16, flags: NSEvent.ModifierFlags,
+                              isARepeat: Bool) -> Bool {
+        if talk.isModifierOnly {
+            guard eventType == .flagsChanged, keyCode == talk.keyCode,
+                  let watchedFlag = Shortcut.modifierKeyCodes[talk.keyCode],
+                  Shortcut.isModifierDown(keyCode: talk.keyCode, flags: flags) else {
+                return false
+            }
+            return flags.intersection(Shortcut.relevantFlags) == watchedFlag
+        }
+        return talk.matchesCombo(eventType: eventType, keyCode: keyCode, flags: flags) && !isARepeat
+    }
+
+    private static func observedBits(_ flags: NSEvent.ModifierFlags) -> UInt {
+        flags.intersection(Shortcut.relevantFlags).rawValue | (flags.rawValue & allDeviceMasks)
     }
 }
 
@@ -268,7 +550,7 @@ enum ShortcutSetting: String, CaseIterable {
         }
         switch self {
         case .voice:
-            return "按住 \(value.title) 說話，放開出字"
+            return "按住 \(value.title) 說話，放開出字（辨識中短按可取消）"
         case .translate:
             let target = Settings.value("voice_translate_to") ?? "en"
             if Settings.isOn("voice_translate") {

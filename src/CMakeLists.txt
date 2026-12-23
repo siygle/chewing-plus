@@ -91,8 +91,10 @@ endif()
 target_compile_definitions(chewing-plus-core PRIVATE CHEWING_PLUS_BUILDING=1)
 
 # data/plus-phrases.txt -> plus-phrases.bin, memory-mapped at run time.
-add_executable(chewing-plus-compile-phrases plus/compile-phrases.cpp)
-target_link_libraries(chewing-plus-compile-phrases PRIVATE chewing-plus-core)
+add_executable(chewing-plus-compile-phrases
+    plus/compile-phrases.cpp
+    plus/PlusPhrases.cpp
+    plus/PlusUserHistory.cpp)
 target_include_directories(chewing-plus-compile-phrases PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/plus")
 set_target_properties(chewing-plus-compile-phrases PROPERTIES

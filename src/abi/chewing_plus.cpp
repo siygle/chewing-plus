@@ -15,6 +15,7 @@
 #include <cstring>
 #include <map>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1339,6 +1340,55 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
     }
 }
 
+bool IsVoiceHotword(std::string_view phrase) {
+    size_t cps = 0;
+    size_t i = 0;
+    while (i < phrase.size()) {
+        Utf8Char ch = NextUtf8(phrase, i);
+        i += ch.len;
+        ++cps;
+        if (cps > 8) {
+            return false;
+        }
+        const uint32_t cp = ch.cp;
+        // Reject whitespace, control chars, and sentence/clause punctuation
+        // so whole clauses never pollute the ASR vocabulary prompt.
+        if (cp <= 0x20 || cp == 0x7F) {
+            return false;
+        }
+        if (cp < 0x80) {
+            switch (cp) {
+            case ',':
+            case ';':
+            case ':':
+            case '!':
+            case '?':
+            case '"':
+            case '\'':
+            case '(':
+            case ')':
+            case '[':
+            case ']':
+            case '{':
+            case '}':
+            case '/':
+            case '\\':
+                return false;
+            default:
+                break;
+            }
+        } else if ((cp >= 0x2000 && cp <= 0x206F) ||
+                   (cp >= 0x3000 && cp <= 0x303F) ||
+                   (cp >= 0xFF00 && cp <= 0xFF0F) ||
+                   (cp >= 0xFF1A && cp <= 0xFF20) ||
+                   (cp >= 0xFF3B && cp <= 0xFF40) ||
+                   (cp >= 0xFF5B && cp <= 0xFF65)) {
+            return false;
+        }
+    }
+    return cps >= 2 && cps <= 8;
+}
+
 } // namespace
 
 extern "C" {
@@ -1981,46 +2031,94 @@ char **chewing_plus_user_phrases(chewing_plus_session *session, size_t *count) {
     if (!session) {
         return nullptr;
     }
-    ChewingContext *c = S(session)->raw();
-    if (chewing_userphrase_enumerate(c) != 0) {
+    auto *s = S(session);
+    ChewingContext *c = s->raw();
+    struct ScoredPhrase {
+        std::string text;
+        double score = 0.0;
+        size_t chars = 0;
+    };
+    std::vector<ScoredPhrase> candidates;
+    std::unordered_set<std::string> seen;
+    const int64_t nowSec = chewing_plus::UserHistory::nowSeconds();
+    auto addCandidate = [&](std::string phrase, bool explicitOverlay) {
+        if (!IsVoiceHotword(phrase) || !seen.insert(phrase).second) {
+            return;
+        }
+        double score =
+            s->usage ? s->usage->boost(chewing_plus::UserHistory::Kind::Phrase,
+                                       phrase, nowSec)
+                     : 0.0;
+        if (explicitOverlay) {
+            score += 6.0;
+        }
+        if (!s->phrases || !s->phrases->containsText(phrase)) {
+            // Proper nouns / domain terms missing from the static dictionary
+            // benefit most from ASR hotword biasing.
+            score += 2.0;
+        }
+        const size_t chars = CodePoints(phrase);
+        candidates.push_back({std::move(phrase), score, chars});
+    };
+
+    // 1. User's explicit custom phrase file (plus-phrases-user.txt). Load via
+    // DataCache so voice hotwords still pick up edits even when suggestions are
+    // turned off.
+    std::shared_ptr<const chewing_plus::PhraseIndex> overlay = s->userPhrases;
+    if (!s->userPhrasesPath.empty()) {
+        overlay = chewing_plus::DataCache::userPhrases(s->userPhrasesPath);
+    }
+    if (overlay && overlay->size() > 0) {
+        for (auto &phrase : overlay->allTexts(2000)) {
+            addCandidate(std::move(phrase), true);
+        }
+    }
+    // 2. libchewing user dictionary phrases.
+    if (chewing_userphrase_enumerate(c) == 0) {
+        unsigned int plen = 0;
+        unsigned int blen = 0;
+        size_t scanned = 0;
+        while (chewing_userphrase_has_next(c, &plen, &blen) && scanned < 2000) {
+            ++scanned;
+            std::string phrase(plen, '\0');
+            std::string bopomofo(blen, '\0');
+            if (chewing_userphrase_get(c, phrase.data(), plen, bopomofo.data(),
+                                       blen) != 0) {
+                break;
+            }
+            phrase.resize(std::strlen(phrase.c_str()));
+            addCandidate(std::move(phrase), false);
+        }
+    }
+    if (candidates.empty()) {
         return nullptr;
     }
-    std::vector<std::string> words;
-    unsigned int plen = 0;
-    unsigned int blen = 0;
-    while (chewing_userphrase_has_next(c, &plen, &blen) &&
-           words.size() < 2000) {
-        std::string phrase(plen, '\0');
-        std::string bopomofo(blen, '\0');
-        if (chewing_userphrase_get(c, phrase.data(), plen, bopomofo.data(),
-                                   blen) != 0) {
-            break;
-        }
-        phrase.resize(std::strlen(phrase.c_str()));
-        if (CodePoints(phrase) >= 2) {
-            words.push_back(std::move(phrase));
-        }
-    }
-    std::stable_sort(words.begin(), words.end(),
-                     [](const std::string &a, const std::string &b) {
-                         return a.size() > b.size();
+    std::stable_sort(candidates.begin(), candidates.end(),
+                     [](const ScoredPhrase &a, const ScoredPhrase &b) {
+                         if (a.score != b.score) {
+                             return a.score > b.score;
+                         }
+                         const bool aCompact = a.chars <= 5;
+                         const bool bCompact = b.chars <= 5;
+                         if (aCompact != bCompact) {
+                             return aCompact;
+                         }
+                         return a.chars < b.chars;
                      });
-    if (words.size() > 80) {
-        words.resize(80);
-    }
-    if (words.empty()) {
-        return nullptr;
+    constexpr size_t kMaxVoicePhrases = 48;
+    if (candidates.size() > kMaxVoicePhrases) {
+        candidates.resize(kMaxVoicePhrases);
     }
     char **list =
-        static_cast<char **>(std::calloc(words.size() + 1, sizeof(char *)));
+        static_cast<char **>(std::calloc(candidates.size() + 1, sizeof(char *)));
     if (!list) {
         return nullptr;
     }
-    for (size_t i = 0; i < words.size(); i++) {
-        list[i] = strdup(words[i].c_str());
+    for (size_t i = 0; i < candidates.size(); i++) {
+        list[i] = strdup(candidates[i].text.c_str());
     }
     if (count) {
-        *count = words.size();
+        *count = candidates.size();
     }
     return list;
 }

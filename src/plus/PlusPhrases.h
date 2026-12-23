@@ -54,6 +54,9 @@ public:
     // True if `phrase` exists as an exact entry in this index.
     bool containsText(std::string_view phrase) const;
 
+    // Return stored phrase texts (up to `limit`, or all when `limit == 0`).
+    std::vector<std::string> allTexts(size_t limit = 0) const;
+
     // Phrases that start with `typed` and are longer, highest ranked first.
     // `typed` must be at least `minChars` characters (UTF-8 code points).
     // Optional `extra` (user-supplied phrase file) and `history` (adaptive

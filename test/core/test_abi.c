@@ -1371,6 +1371,71 @@ int main(void) {
     test_candidate_highlight();
     test_candidate_adaptive_ranking(sys);
 
+    /* Voice hotword ranking: explicit user overlay + frecency, filtering out
+     * sentence-length or punctuated entries. */
+    {
+        char dir_tmpl[] = "/tmp/chewing-plus-voice-vocab-XXXXXX";
+        char *dir = mkdtemp(dir_tmpl);
+        char user_phrases_path[512];
+        char usage_path[512];
+        char v4[512];
+        char csv[512];
+        FILE *f;
+        chewing_plus_session *vs = NULL;
+        char **list = NULL;
+        size_t n = 0;
+        int found_long = 0, found_punct = 0, found_overlay = 0;
+        size_t i;
+        if (dir) {
+            snprintf(user_phrases_path, sizeof(user_phrases_path),
+                     "%s/plus-phrases-user.txt", dir);
+            snprintf(usage_path, sizeof(usage_path), "%s/plus-usage.tsv", dir);
+            snprintf(v4, sizeof(v4), "%s/v4", dir);
+            snprintf(csv, sizeof(csv), "%s/v4/user_dict.csv", dir);
+            mkdir(v4, 0700);
+            f = fopen(csv, "w");
+            if (f) {
+                fputs("這是一個超過八個字不該進語音詞表的整句話,ㄓㄜˋ ㄕˋ,0\n",
+                      f);
+                fputs("含標點，詞,ㄏㄢˊ ㄅㄧㄠ ㄉㄧㄢˇ,0\n", f);
+                fputs("冷門專詞,ㄌㄥˇ ㄇㄣˊ ㄓㄨㄢ ㄘˊ,0\n", f);
+                fclose(f);
+            }
+            f = fopen(user_phrases_path, "w");
+            if (f) {
+                fputs("小麥注音\tㄒㄧㄠˇ ㄇㄞˋ ㄓㄨˋ ㄧㄣ\n", f);
+                fclose(f);
+            }
+            vs = chewing_plus_new(sys, dir);
+            check(vs != NULL, "voice vocab session");
+            if (vs) {
+                chewing_plus_set_phrases_path(vs, PLUS_PHRASES_PATH);
+                chewing_plus_set_user_phrases_path(vs, user_phrases_path);
+                chewing_plus_set_usage_path(vs, usage_path);
+                list = chewing_plus_user_phrases(vs, &n);
+                for (i = 0; i < n; i++) {
+                    if (strstr(list[i], "超過八個字")) {
+                        found_long = 1;
+                    }
+                    if (strstr(list[i], "，")) {
+                        found_punct = 1;
+                    }
+                    if (strcmp(list[i], "小麥注音") == 0) {
+                        found_overlay = 1;
+                    }
+                }
+                check(n == 2, "voice vocab filters sentence and punctuation");
+                check(!found_long && !found_punct,
+                      "voice vocab drops long sentences and punctuated terms");
+                check(found_overlay && n >= 1 &&
+                          strcmp(list[0], "小麥注音") == 0,
+                      "voice vocab prioritizes explicit user phrase overlay");
+                chewing_plus_free_strings(list);
+                chewing_plus_free(vs);
+            }
+        }
+    }
+
     chewing_plus_free(session);
     printf(failures ? "ABI TESTS FAILED (%d)\n" : "ABI TESTS OK\n", failures);
     return failures ? 1 : 0;

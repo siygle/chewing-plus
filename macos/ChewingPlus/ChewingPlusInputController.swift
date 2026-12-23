@@ -14,14 +14,18 @@ private let imLog = OSLog(subsystem: "im.chewing.inputmethod.ChewingPlus", categ
 final class ChewingPlusInputController: IMKInputController {
     private var session: OpaquePointer?
     private var voice = UnsafeMutablePointer<voxkit_client>.allocate(capacity: 1)
-    private enum VoiceState { case idle, recording, transcribing }
-    private var voiceState = VoiceState.idle {
+    private var voiceTracker = VoiceShortcutTracker()
+    private var voiceState = VoicePhase.idle {
         didSet {
             transcribeTimeout?.cancel()
+            transcribeTimeout = nil
             if voiceState == .transcribing {
                 // A reply that never comes must not leave 「辨識中…」 up.
                 let work = DispatchWorkItem { [weak self] in
                     guard let self, self.voiceState == .transcribing else { return }
+                    self.sendSimple("cancel")
+                    self.voiceReq += 1
+                    self.voiceTracker.finishFromDaemon()
                     self.voiceState = .idle
                     HintWindow.shared.flash("語音辨識逾時", client: self.lastClient)
                 }
@@ -31,18 +35,12 @@ final class ChewingPlusInputController: IMKInputController {
         }
     }
     private var transcribeTimeout: DispatchWorkItem?
-    private var voiceActive: Bool { voiceState != .idle }
+    private var voiceActive: Bool { voiceState.isActive }
     private var voiceReq: UInt64 = 0
     private var voiceSource: DispatchSourceRead?
-    /// The shortcut that started the running round; only it ends the round.
-    private var voiceSetting = ShortcutSetting.voice
     private var voiceTranslating = false
-    private var voiceStartedAt = Date.distantPast
     /// Translate capability of the connected daemon: -1 not asked yet.
     private var voiceCaps: Int32 = -1
-    /// Shorter presses are accidental taps (or the key used as a modifier
-    /// in a chord) and are cancelled instead of transcribed.
-    private static let voiceMinHold: TimeInterval = 0.25
     private var shortcutObserver: NSObjectProtocol?
     private var lastClient: IMKTextInput?
     private var commitHook: chewing_plus_callbacks?
@@ -70,6 +68,8 @@ final class ChewingPlusInputController: IMKInputController {
         ) { [weak self] _ in
             guard let self else { return }
             self.englishDoubleTap.reset()
+            if self.voiceActive { _ = self.voiceCancel() }
+            self.voiceTracker.reset()
             if let session = self.session { self.applyFeatures(session) }
         }
     }
@@ -234,7 +234,10 @@ final class ChewingPlusInputController: IMKInputController {
             return consumed
         }
         if voiceActive && event.type == .keyDown {
+            let isEsc = event.keyCode == 53
+                && event.modifierFlags.intersection(Shortcut.relevantFlags).isEmpty
             _ = voiceCancel()
+            if isEsc { return true }
         }
         if englishShortcut(event) {
             if chewing_plus_toggle_english(session) != 0 { publish(session) }
@@ -474,12 +477,26 @@ final class ChewingPlusInputController: IMKInputController {
         return chewing_plus_get_view(session, &view) == 1 ? view.revision : 0
     }
 
-    /// Push-to-talk. Returns nil when the event is not a voice shortcut.
-    /// The translate shortcut works the same way while 「語音翻譯」 is on.
+    /// Push-to-talk (hold to talk, short tap cancels/closes). Returns nil when
+    /// the event is not a voice shortcut. The translate shortcut works the same
+    /// way while 「語音翻譯」 is on.
     private func voiceKey(_ event: NSEvent) -> Bool? {
-        if let consumed = talkKey(event, .voice) { return consumed }
-        if translateKeyEnabled, let consumed = talkKey(event, .translate) { return consumed }
-        return nil
+        let voiceShortcut = ShortcutSetting.voice.value
+        let translateShortcut = translateKeyEnabled ? ShortcutSetting.translate.value : nil
+        guard let action = voiceTracker.handle(event, voice: voiceShortcut,
+                                               translate: translateShortcut) else {
+            return nil
+        }
+        switch action {
+        case .start(let setting):
+            return voiceStart(setting)
+        case .stop:
+            return voiceStop()
+        case .cancel:
+            return voiceCancel(resetTracker: false)
+        case .consume:
+            return true
+        }
     }
 
     private var translateKeyEnabled: Bool {
@@ -487,36 +504,6 @@ final class ChewingPlusInputController: IMKInputController {
             return false
         }
         return key != ShortcutSetting.voice.value
-    }
-
-    /// A lone modifier talks while held; a combo starts on its key press and
-    /// stops when the key or any of its modifiers is released.
-    private func talkKey(_ event: NSEvent, _ setting: ShortcutSetting) -> Bool? {
-        guard let talk = setting.value else { return nil }
-        // A round started by the other shortcut: this one is a plain key.
-        if voiceActive && voiceSetting != setting { return nil }
-        if let down = talk.modifierDown(event) {
-            return down ? voiceStart(setting) : voiceStop()
-        }
-        if talk.isModifierOnly { return nil }
-        if talk.matchesCombo(event) {
-            if event.isARepeat || voiceActive { return true }
-            return voiceStart(setting)
-        }
-        // Only the first release of a combo stops; the other keys of the
-        // combo come up later and must not send a second stop.
-        guard voiceState == .recording else {
-            return event.type == .keyUp && event.keyCode == talk.keyCode && voiceActive
-                ? true : nil
-        }
-        let keyReleased = event.type == .keyUp && event.keyCode == talk.keyCode
-        let modifierReleased = event.type == .flagsChanged
-            && !event.modifierFlags.contains(talk.flags)
-        if keyReleased || modifierReleased {
-            _ = voiceStop()
-            return keyReleased
-        }
-        return nil
     }
 
     /// English mode / fill the hinted word. A lone modifier fires on its
@@ -603,23 +590,55 @@ final class ChewingPlusInputController: IMKInputController {
         IsSecureEventInputEnabled()
     }
 
-    private func voiceStart(_ setting: ShortcutSetting = .voice) -> Bool {
-        guard session != nil, !secure() else { return true }
-        let translate = setting == .translate
-        if voxkit_client_fd(voice) < 0 {
-            if voxkit_client_connect(voice, nil) != 0 {
-                HintWindow.shared.flash(VoiceAgent.enabled
-                    ? "語音服務啟動中，請稍候再試"
-                    : "語音尚未啟用：輸入法選單 →「啟用語音」", client: lastClient)
-                return true
+    private func ensureVoiceConnected() -> Bool {
+        if voxkit_client_fd(voice) >= 0 { return true }
+        guard voxkit_client_connect(voice, nil) == 0 else {
+            HintWindow.shared.flash(VoiceAgent.enabled
+                ? "語音服務啟動中，請稍候再試"
+                : "語音尚未啟用：輸入法選單 →「啟用語音」", client: lastClient)
+            return false
+        }
+        watchVoice()
+        return true
+    }
+
+    private func buildStartLine(req: UInt64, mode: String?, target: String?,
+                                vocab: [UnsafePointer<CChar>?]) -> [CChar]? {
+        var line = [CChar](repeating: 0, count: 8192)
+        let wrote = line.withUnsafeMutableBufferPointer { buffer -> Int32 in
+            vocab.withUnsafeBufferPointer { vocabBuf in
+                voxkit_proto_write_start_mode(
+                    buffer.baseAddress, buffer.count, req,
+                    "zh", "s2twp", nil,
+                    vocabBuf.isEmpty ? nil : vocabBuf.baseAddress, vocabBuf.count,
+                    mode, target)
             }
-            watchVoice()
+        }
+        if wrote > 0 { return line }
+        // Fall back to empty vocab instead of silently failing if the line ever
+        // exceeds the buffer.
+        if !vocab.isEmpty {
+            return buildStartLine(req: req, mode: mode, target: target, vocab: [])
+        }
+        return nil
+    }
+
+    private func voiceStart(_ setting: ShortcutSetting = .voice) -> Bool {
+        guard session != nil, !secure() else {
+            voiceTracker.reset()
+            return true
+        }
+        let translate = setting == .translate
+        guard ensureVoiceConnected() else {
+            voiceTracker.reset()
+            return true
         }
         if translate {
             // Once per connection; an older daemon has no capability and
             // must never get mode=translate.
             if voiceCaps < 0 { voiceCaps = voxkit_client_supports_translate(voice, 400) }
             if voiceCaps == 0 {
+                voiceTracker.reset()
                 HintWindow.shared.flash("語音服務版本太舊，不支援翻譯", client: lastClient)
                 return true
             }
@@ -638,49 +657,69 @@ final class ChewingPlusInputController: IMKInputController {
                 vocab.append(UnsafePointer(rawPhrases[i]))
             }
         }
-        var line = [CChar](repeating: 0, count: 2048)
-        let wrote = line.withUnsafeMutableBufferPointer { buffer -> Int32 in
-            vocab.withUnsafeBufferPointer { vocabBuf in
-                voxkit_proto_write_start_mode(
-                    buffer.baseAddress, buffer.count, voiceReq,
-                    "zh", "s2twp", nil,
-                    vocabBuf.isEmpty ? nil : vocabBuf.baseAddress, vocabBuf.count,
-                    mode, targetArg)
+        guard let line = buildStartLine(req: voiceReq, mode: mode, target: targetArg,
+                                        vocab: vocab) else {
+            voiceTracker.reset()
+            HintWindow.shared.flash("語音啟動失敗", client: lastClient)
+            return true
+        }
+        var sent = line.withUnsafeBufferPointer { buffer in
+            voxkit_client_send(voice, buffer.baseAddress)
+        }
+        // A stale socket (e.g. daemon restarted) fails on the first write;
+        // reconnect once transparently instead of silently dropping the turn.
+        if sent != 0 {
+            closeVoice(resetTracker: false)
+            if ensureVoiceConnected() {
+                if translate {
+                    voiceCaps = voxkit_client_supports_translate(voice, 400)
+                    if voiceCaps == 0 {
+                        voiceTracker.reset()
+                        HintWindow.shared.flash("語音服務版本太舊，不支援翻譯", client: lastClient)
+                        return true
+                    }
+                }
+                sent = line.withUnsafeBufferPointer { buffer in
+                    voxkit_client_send(voice, buffer.baseAddress)
+                }
             }
         }
-        if wrote > 0 {
-            let sent = line.withUnsafeBufferPointer { buffer in
-                voxkit_client_send(voice, buffer.baseAddress)
-            }
-            if sent == 0 {
-                voiceSetting = setting
-                voiceTranslating = translate
-                voiceStartedAt = Date()
-                voiceState = .recording
-                HintWindow.shared.show(translate ? "🌐 翻譯聆聽中…" : "🎙 聆聽中…",
-                                       client: lastClient)
-            } else {
-                closeVoice()
-            }
+        if sent == 0 {
+            voiceTranslating = translate
+            voiceState = .recording
+            HintWindow.shared.show(translate ? "🌐 翻譯聆聽中…" : "🎙 聆聽中…",
+                                   client: lastClient)
+        } else {
+            closeVoice()
+            HintWindow.shared.flash("語音服務連線失敗，請稍候再試", client: lastClient)
         }
         return true
     }
 
-    /// Key up: ask for the transcript. It arrives later on the socket and
-    /// readVoice() inserts it, as the IBus engine does with a GLib fd watch.
+    /// Ask for the transcript. It arrives later on the socket and readVoice()
+    /// inserts it, as the IBus engine does with a GLib fd watch.
     private func voiceStop() -> Bool {
-        guard voiceState == .recording else { return voiceActive }
-        if Date().timeIntervalSince(voiceStartedAt) < Self.voiceMinHold {
-            return voiceCancel()
-        }
+        guard voiceState.isRecording else { return voiceActive }
         voiceState = .transcribing
-        sendSimple("stop")
-        HintWindow.shared.show(voiceTranslating ? "辨識並翻譯中…" : "辨識中…", client: lastClient)
+        if sendSimple("stop") != 0 {
+            closeVoice()
+            HintWindow.shared.flash("語音服務已斷線", client: lastClient)
+            return true
+        }
+        HintWindow.shared.show(
+            voiceTranslating ? "辨識並翻譯中…（再按取消）" : "辨識中…（再按取消）",
+            client: lastClient)
         return true
     }
 
-    private func voiceCancel() -> Bool {
-        sendSimple("cancel")
+    private func voiceCancel(resetTracker: Bool = true) -> Bool {
+        let wasActive = voiceActive
+        if wasActive {
+            _ = sendSimple("cancel")
+            // Bump req so any late partial/final from the cancelled turn is ignored.
+            voiceReq += 1
+        }
+        if resetTracker { voiceTracker.cancelExternally() }
         voiceState = .idle
         HintWindow.shared.show("", client: nil)
         return true
@@ -689,16 +728,24 @@ final class ChewingPlusInputController: IMKInputController {
     private func watchVoice() {
         let fd = voxkit_client_fd(voice)
         guard fd >= 0 else { return }
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .main)
+        // Monitor a duplicated descriptor closed exclusively in cancelHandler so
+        // libdispatch never races with voxkit_client_close() closing and reusing
+        // the underlying socket fd number.
+        let watchFd = dup(fd)
+        guard watchFd >= 0 else { return }
+        _ = fcntl(watchFd, F_SETFD, FD_CLOEXEC)
+        let source = DispatchSource.makeReadSource(fileDescriptor: watchFd, queue: .main)
         source.setEventHandler { [weak self] in self?.readVoice() }
+        source.setCancelHandler { Darwin.close(watchFd) }
         source.resume()
         voiceSource = source
     }
 
-    private func closeVoice() {
+    private func closeVoice(resetTracker: Bool = true) {
         voiceSource?.cancel()
         voiceSource = nil
         voxkit_client_close(voice)
+        if resetTracker { voiceTracker.reset() }
         voiceState = .idle
         voiceCaps = -1  // the next daemon may be a different version
     }
@@ -711,14 +758,19 @@ final class ChewingPlusInputController: IMKInputController {
             let rc = voxkit_client_next(voice, msg, 0, nil, 0)
             if rc == 0 { return }
             if rc < 0 {
+                let wasActive = voiceActive
                 closeVoice()
-                HintWindow.shared.show("語音服務已斷線", client: lastClient)
+                if wasActive {
+                    HintWindow.shared.flash("語音服務已斷線", client: lastClient)
+                }
                 return
             }
             let m = msg.pointee
             if m.req != 0 && m.req != voiceReq { continue }
             switch m.type {
             case VOXKIT_MSG_FINAL:
+                guard voiceActive else { continue }
+                voiceTracker.finishFromDaemon()
                 voiceState = .idle
                 HintWindow.shared.show("", client: nil)
                 if let session {
@@ -732,9 +784,18 @@ final class ChewingPlusInputController: IMKInputController {
                         String(cString: chewing_plus_mac_translate_error(msg))), client: lastClient)
                 }
             case VOXKIT_MSG_PARTIAL:
-                HintWindow.shared.show(String(cString: chewing_plus_mac_message_tentative(msg)),
-                                       client: lastClient)
+                guard voiceActive else { continue }
+                let text = String(cString: chewing_plus_mac_message_tentative(msg))
+                if voiceState == .transcribing && text == "辨識中" {
+                    HintWindow.shared.show(
+                        voiceTranslating ? "辨識並翻譯中…（再按取消）" : "辨識中…（再按取消）",
+                        client: lastClient)
+                } else {
+                    HintWindow.shared.show(text, client: lastClient)
+                }
             case VOXKIT_MSG_DISCARDED:
+                guard voiceActive else { continue }
+                voiceTracker.finishFromDaemon()
                 voiceState = .idle
                 HintWindow.shared.flash("沒有聽到聲音", client: lastClient)
             case VOXKIT_MSG_ERROR:
@@ -744,6 +805,8 @@ final class ChewingPlusInputController: IMKInputController {
                     String(cString: raw.bindMemory(to: CChar.self).baseAddress!)
                 }
                 if code == "not-recording" { continue }
+                guard voiceActive else { continue }
+                voiceTracker.finishFromDaemon()
                 voiceState = .idle
                 HintWindow.shared.flash(Self.voiceErrorText(code,
                     String(cString: chewing_plus_mac_message_error(msg))), client: lastClient)
@@ -805,7 +868,8 @@ final class ChewingPlusInputController: IMKInputController {
     override func deactivateServer(_ sender: Any!) {
         englishDoubleTap.reset()
         shiftAlone = false
-        if voiceState == .recording { _ = voiceCancel() }
+        if voiceActive { _ = voiceCancel() }
+        voiceTracker.reset()
         HintWindow.shared.show("", client: nil)
         HintWindow.shared.showSuggestions([], client: nil)
         ModeHUDWindow.shared.hide()
@@ -814,9 +878,10 @@ final class ChewingPlusInputController: IMKInputController {
         super.deactivateServer(sender)
     }
 
-    private func sendSimple(_ type: String) {
+    @discardableResult
+    private func sendSimple(_ type: String) -> Int32 {
         let line = "{\"v\":1,\"type\":\"\(type)\",\"req\":\(voiceReq)}\n"
-        line.withCString { voxkit_client_send(voice, $0) }
+        return line.withCString { voxkit_client_send(voice, $0) }
     }
 
     private static func fill(_ key: inout chewing_plus_key_event, from event: NSEvent) -> Bool {
@@ -1513,7 +1578,15 @@ enum VoiceAgent {
         guard dict.write(to: plistURL, atomically: true) else { return false }
         let domain = "gui/\(getuid())"
         _ = launchctl(["bootout", "\(domain)/\(label)"])
-        return on ? launchctl(["bootstrap", domain, plistURL.path]) : true
+        guard on else { return true }
+        _ = launchctl(["enable", "\(domain)/\(label)"])
+        // launchctl bootout finishes asynchronously; retry briefly so toggling
+        // voice on does not fail while launchd is still tearing down.
+        for attempt in 0..<5 {
+            if launchctl(["bootstrap", domain, plistURL.path]) { return true }
+            if attempt < 4 { Thread.sleep(forTimeInterval: 0.25) }
+        }
+        return false
     }
 
     private static func launchctl(_ args: [String]) -> Bool {

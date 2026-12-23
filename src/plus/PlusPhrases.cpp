@@ -315,6 +315,17 @@ bool PhraseIndex::containsText(std::string_view phrase) const {
     return lo != idx + n && text(*lo) == phrase;
 }
 
+std::vector<std::string> PhraseIndex::allTexts(size_t limit) const {
+    const size_t total = size();
+    const size_t n = (limit > 0 && limit < total) ? limit : total;
+    std::vector<std::string> out;
+    out.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        out.emplace_back(text(static_cast<uint32_t>(i)));
+    }
+    return out;
+}
+
 std::vector<std::string> PhraseIndex::collect(
     bool byAbbr, std::string_view key, size_t limit,
     const std::function<bool(const PhraseIndex &, uint32_t)> &accept,

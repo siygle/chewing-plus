@@ -16,5 +16,11 @@ agent="$home/Library/LaunchAgents/im.chewing.plus.voxkit.plist"
     /usr/libexec/PlistBuddy -c "Add :Disabled bool false" "$agent"
 chown "$user" "$agent"
 launchctl bootout "gui/$uid/im.chewing.plus.voxkit" 2>/dev/null || true
-launchctl bootstrap "gui/$uid" "$agent" || true
+launchctl enable "gui/$uid/im.chewing.plus.voxkit" 2>/dev/null || true
+for _ in 1 2 3 4 5; do
+    if launchctl bootstrap "gui/$uid" "$agent" 2>/dev/null; then
+        break
+    fi
+    sleep 0.3
+done
 exit 0
