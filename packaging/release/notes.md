@@ -1,5 +1,16 @@
 新酷音 Plus：在新酷音上加入 emoji、計算機、英文模式與本機語音輸入。基於 [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) 與 libchewing 0.14。功能說明請看 [README](https://github.com/siygle/chewing-plus#readme)。
 
+## 6.4.1
+
+- **macOS：強化語音快捷鍵與連線穩定度**：
+  - 維持按住說話（短按 < 0.25 秒自動取消），並確保無論正在辨識中或因放開事件掉包而卡住時，再次短按語音快捷鍵（或按 `Esc`）皆能立即取消並關閉提示窗。
+  - 修正 `DispatchSourceRead` 關閉 fd 的競爭條件、斷線自動重連重試、取消後忽略遲到訊息，以及安裝升級／選單啟用語音時 `launchctl bootout` 與 `bootstrap` 的競爭問題。
+- **核心：改善語音熱詞品質**：
+  - 整合 `plus-phrases-user.txt` 與 `libchewing` 使用者詞庫，過濾長句與含標點項目，改依 `UserHistory` 常用度與專有名詞優先排序，不再盲目依最長字串塞進模型提示詞。
+- **語音後端（voxkit）音訊品質與穩定度升級**（`5638287`）：
+  - 以 Blackman 窗函數 Sinc 抗混疊重取樣取代線性降採樣（解決 48 kHz 麥克風高頻齒擦音混疊問題）並加入 DC-blocking 濾波器。
+  - 放寬 Silero VAD 前後緩衝至 250 ms、結束收音尾音調整為 180 ms（`VOXKIT_TAIL_MS`），macOS Metal 詞彙表預設預算提高至 120 字；新增 CoreAudio 開麥重試、`I32` 音訊格式支援，以及新 `start` 立即中斷前輪辨識。
+
 ## 6.4.0
 
 - **macOS：選字窗改為自繪，修正候選清單出現空白列**：
