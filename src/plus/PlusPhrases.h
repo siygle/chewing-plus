@@ -57,6 +57,13 @@ public:
     // Return stored phrase texts (up to `limit`, or all when `limit == 0`).
     std::vector<std::string> allTexts(size_t limit = 0) const;
 
+    // For a readings index (plus-chars.bin): true if `ch` has a toneless
+    // reading matching `reading` (exact when `exact` is true, prefix when
+    // false). Returns true when `ch` is absent from the index so rare
+    // characters outside plus-chars.bin are never erroneously excluded.
+    bool hasCharReading(std::string_view ch, std::string_view reading,
+                        bool exact = true) const;
+
     // Phrases that start with `typed` and are longer, highest ranked first.
     // `typed` must be at least `minChars` characters (UTF-8 code points).
     // Optional `extra` (user-supplied phrase file) and `history` (adaptive

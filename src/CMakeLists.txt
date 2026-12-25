@@ -58,6 +58,17 @@ if(CHEWING_PLUS_CORE_SHARED)
     set(_core_type SHARED)
 endif()
 
+set(_modern_phrases_inc "${CMAKE_CURRENT_BINARY_DIR}/modern_phrases.inc")
+add_custom_command(
+    OUTPUT "${_modern_phrases_inc}"
+    COMMAND "${CMAKE_COMMAND}"
+            "-DINPUT=${CMAKE_SOURCE_DIR}/data/plus-phrases-modern.txt"
+            "-DOUTPUT=${_modern_phrases_inc}"
+            -P "${CMAKE_SOURCE_DIR}/cmake/GenModernPhrases.cmake"
+    DEPENDS "${CMAKE_SOURCE_DIR}/data/plus-phrases-modern.txt"
+            "${CMAKE_SOURCE_DIR}/cmake/GenModernPhrases.cmake"
+    COMMENT "Generating modern_phrases.inc")
+
 add_library(chewing-plus-core ${_core_type}
     plus/ChewingPlus.cpp
     plus/PlusEmoji.cpp
@@ -67,6 +78,7 @@ add_library(chewing-plus-core ${_core_type}
     plus/PlusUserHistory.cpp
     plus/PlusData.cpp
     abi/chewing_plus.cpp
+    "${_modern_phrases_inc}"
 )
 target_link_libraries(chewing-plus-core PUBLIC ${CHEWING_TARGET})
 target_include_directories(chewing-plus-core
@@ -75,6 +87,7 @@ target_include_directories(chewing-plus-core
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/plus
+        ${CMAKE_CURRENT_BINARY_DIR}
 )
 set_target_properties(chewing-plus-core PROPERTIES
     OUTPUT_NAME chewing-plus-core

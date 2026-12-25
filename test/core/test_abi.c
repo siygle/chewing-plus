@@ -1328,9 +1328,12 @@ static void test_candidate_paging_deep_and_symbol(const char *sys) {
     tap(CHEWING_PLUS_KEY_RETURN, 0, 0);
     (void)chewing_plus_take_commit(s);
 
-    /* Open candidates for ㄧ (>1000 candidates in fuzzy mode). */
+    /* Open candidates for a toneless ㄧ (>1000 candidates without chars filter)
+     * by typing toneless ㄧ + ㄧ (uu ) and moving back to the first char. */
     reset();
-    type_text("u ");
+    type_text("uu ");
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
     check(chewing_plus_candidate_count(s) == 10, "ㄧ page 0 has 10 candidates");
     if (chewing_plus_candidate_count(s) > 0) {
@@ -1366,13 +1369,15 @@ static void test_candidate_paging_deep_and_symbol(const char *sys) {
     tap(CHEWING_PLUS_KEY_NONE, '3', 0);
     check(chewing_plus_candidate_count(s) == 0,
           "picking on page 55 closes candidate list");
-    check(strcmp(preedit(), page55_pick) == 0,
+    check(strncmp(preedit(), page55_pick, strlen(page55_pick)) == 0,
           "picking on page 55 selects the exact candidate from page 55");
 
     /* Page up from page 0 wraps to last page, then page down wraps to page 0.
      */
     reset();
-    type_text("u ");
+    type_text("uu ");
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
     tap(CHEWING_PLUS_KEY_PAGE_UP, 0, 0);
     check(chewing_plus_candidate_count(s) > 0 &&
@@ -1400,6 +1405,94 @@ static void test_candidate_paging_deep_and_symbol(const char *sys) {
         check(chewing_plus_candidate_count(s) == 0 ||
                   strcmp(chewing_plus_candidate(s, 0), sym_page0) != 0,
               "symbol menu selection on page 1 takes effect");
+    }
+
+    chewing_plus_free(s);
+    session = saved;
+}
+
+static void test_exact_syllable_and_modern_phrases(const char *sys) {
+    char dir_tmpl[] = "/tmp/chewing-plus-exact-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    chewing_plus_session *saved = session;
+    chewing_plus_session *s = NULL;
+
+    if (!dir) {
+        check(0, "exact temp dir");
+        return;
+    }
+    s = chewing_plus_new(sys, dir);
+    check(s != NULL, "exact session");
+    if (!s) {
+        return;
+    }
+    session = s;
+    chewing_plus_set_chars_path(s, PLUS_CHARS_PATH);
+    chewing_plus_set_setting(s, "fuzzy", "1");
+    chewing_plus_set_setting(s, "adaptive_suggestions", "1");
+
+    /* 1. Toneless ㄊㄞㄐㄧㄉㄧㄢ -> 台積電 (not 太經典 / 台酒店). */
+    reset();
+    type_text("w9ru2u0 ");
+    check(strcmp(preedit(), "台積電") == 0,
+          "toneless ㄊㄞㄐㄧㄉㄧㄢ converts to 台積電");
+    if (strcmp(preedit(), "台積電") != 0) {
+        fprintf(stderr, "  got preedit=[%s]\n", preedit());
+    }
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_candidate_count(s) > 0 &&
+              strcmp(chewing_plus_candidate(s, 0), "台積電") == 0,
+          "toneless ㄊㄞㄐㄧㄉㄧㄢ first candidate is 台積電");
+
+    /* 2. Toned ㄊㄞˊ ㄐㄧ(Space) ㄉㄧㄢˋ with fuzzy=1 -> 台積電 (not 台酒店).
+     */
+    reset();
+    type_text("w96ru 2u04");
+    check(strcmp(preedit(), "台積電") == 0,
+          "toned ㄊㄞˊㄐㄧㄉㄧㄢˋ with fuzzy=1 converts to 台積電");
+
+    /* 3. Toned ㄐㄧ(Space) ㄉㄧㄢˋ with fuzzy=1 -> 機電 (not 酒店). */
+    reset();
+    type_text("ru 2u04");
+    check(strcmp(preedit(), "機電") == 0,
+          "toned ㄐㄧ ㄉㄧㄢˋ with fuzzy=1 converts to 機電");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(cand_has("機電") && !cand_has("酒店"),
+          "toned ㄐㄧ ㄉㄧㄢˋ candidates exclude 酒店");
+
+    /* 4. Toned ㄧ(Space) with fuzzy=1 -> 一 (not 有). */
+    reset();
+    type_text("u ");
+    check(strcmp(preedit(), "一") == 0,
+          "toned ㄧ+Space with fuzzy=1 converts to 一");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(cand_has("一") && !cand_has("有") && !cand_has("也"),
+          "toned ㄧ+Space candidates exclude non-matching rimes 有/也");
+
+    /* 5. Toneless ㄐㄧㄉㄧㄢ candidates filter out 酒店/經典/焦點/家電. */
+    reset();
+    type_text("ru2u0 ");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check((cand_has("幾點") || cand_has("機電")) && !cand_has("酒店") &&
+              !cand_has("經典") && !cand_has("家電"),
+          "toneless ㄐㄧㄉㄧㄢ candidates constrain to exact ㄐㄧ+ㄉㄧㄢ");
+    if (cand_has("酒店") || cand_has("經典")) {
+        dump_cands();
+    }
+
+    /* 6. Toneless ㄐㄧ single-char candidates filter out 就/將/家/金. */
+    reset();
+    type_text("rusu3");
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check((cand_has("機") || cand_has("幾") || cand_has("及") ||
+           cand_has("記")) &&
+              !cand_has("就") && !cand_has("將") && !cand_has("家") &&
+              !cand_has("金"),
+          "toneless ㄐㄧ candidates exclude non-matching rimes 就/將/家/金");
+    if (cand_has("就") || cand_has("將")) {
+        dump_cands();
     }
 
     chewing_plus_free(s);
@@ -1479,6 +1572,7 @@ int main(void) {
     test_candidate_highlight();
     test_candidate_adaptive_ranking(sys);
     test_candidate_paging_deep_and_symbol(sys);
+    test_exact_syllable_and_modern_phrases(sys);
 
     /* Voice hotword ranking: explicit user overlay + frecency, filtering out
      * sentence-length or punctuated entries. */

@@ -326,6 +326,29 @@ std::vector<std::string> PhraseIndex::allTexts(size_t limit) const {
     return out;
 }
 
+bool PhraseIndex::hasCharReading(std::string_view ch, std::string_view reading,
+                                 bool exact) const {
+    if (ch.empty() || reading.empty() || size() == 0) {
+        return true;
+    }
+    sortIfNeeded();
+    const uint32_t *idx = order(false);
+    const size_t n = size();
+    const uint32_t *lo = std::lower_bound(
+        idx, idx + n, ch,
+        [this](uint32_t i, std::string_view k) { return text(i) < k; });
+    if (lo == idx + n || text(*lo) != ch) {
+        return true; // Unknown/rare character: do not filter out.
+    }
+    for (const uint32_t *it = lo; it != idx + n && text(*it) == ch; ++it) {
+        const std::string_view r = abbr(*it);
+        if (exact ? (r == reading) : StartsWith(r, reading)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::vector<std::string> PhraseIndex::collect(
     bool byAbbr, std::string_view key, size_t limit,
     const std::function<bool(const PhraseIndex &, uint32_t)> &accept,

@@ -172,6 +172,102 @@ std::string CommitOf(ChewingContext *ctx) {
     return s ? s : "";
 }
 
+struct ModernPhrase {
+    const char *phrase;
+    const char *bopomofo;
+};
+
+constexpr ModernPhrase kModernPhrases[] = {
+#define MODERN_PHRASE(p, b) {p, b},
+#include "modern_phrases.inc"
+#undef MODERN_PHRASE
+};
+
+bool IsBuiltinModernPhrase(std::string_view phrase) {
+    static const std::unordered_set<std::string_view> kSet = [] {
+        std::unordered_set<std::string_view> s;
+        s.reserve(sizeof(kModernPhrases) / sizeof(kModernPhrases[0]) * 2);
+        for (const auto &m : kModernPhrases) {
+            s.insert(m.phrase);
+        }
+        return s;
+    }();
+    return kSet.find(phrase) != kSet.end();
+}
+
+void SeedModernPhrases(ChewingContext *c) {
+    for (const auto &m : kModernPhrases) {
+        if (chewing_userphrase_lookup(c, m.phrase, m.bopomofo) == 0) {
+            chewing_userphrase_add(c, m.phrase, m.bopomofo);
+        }
+    }
+}
+
+struct DecodedSyllable {
+    std::string toneless;
+    bool exactOnly = false;
+    bool leaksRime = false;
+};
+
+// Decode libchewing's 16-bit Syllable encoding:
+//   bits 14..9: initial (1..21 -> ㄅ..ㄙ)
+//   bits  8..7: medial  (1..3  -> ㄧㄨㄩ)
+//   bits  6..3: rime    (1..13 -> ㄚ..ㄦ)
+//   bits  2..0: tone    (0 = 1st/none, 1..4 = ˙ˊˇˋ)
+DecodedSyllable DecodePhone(uint16_t code) {
+    static constexpr const char *kInitials[21] = {
+        "ㄅ", "ㄆ", "ㄇ", "ㄈ", "ㄉ", "ㄊ", "ㄋ", "ㄌ", "ㄍ", "ㄎ", "ㄏ",
+        "ㄐ", "ㄑ", "ㄒ", "ㄓ", "ㄔ", "ㄕ", "ㄖ", "ㄗ", "ㄘ", "ㄙ",
+    };
+    static constexpr const char *kMedials[3] = {"ㄧ", "ㄨ", "ㄩ"};
+    static constexpr const char *kRimes[13] = {
+        "ㄚ", "ㄛ", "ㄜ", "ㄝ", "ㄞ", "ㄟ", "ㄠ",
+        "ㄡ", "ㄢ", "ㄣ", "ㄤ", "ㄥ", "ㄦ",
+    };
+    const unsigned init = (code >> 9) & 0x3Fu;
+    const unsigned med = (code >> 7) & 0x03u;
+    const unsigned rime = (code >> 3) & 0x0Fu;
+    const unsigned tone = code & 0x07u;
+    DecodedSyllable out;
+    if (init >= 1 && init <= 21) {
+        out.toneless += kInitials[init - 1];
+    }
+    if (med >= 1 && med <= 3) {
+        out.toneless += kMedials[med - 1];
+    }
+    if (rime >= 1 && rime <= 13) {
+        out.toneless += kRimes[rime - 1];
+    }
+    // A syllable with a medial or rime, or a standalone initial (ㄓ..ㄙ), is a
+    // complete Mandarin syllable: match its exact toneless reading rather than
+    // allowing libchewing's FuzzyPartialPrefix to expand into other rimes
+    // (e.g. ㄐㄧ must not match ㄐㄧㄡˇ 酒 or ㄐㄧㄥ 經).
+    out.exactOnly = (med != 0 || rime != 0 || (init >= 15 && init <= 21));
+    // libchewing's Syllable::starts_with drops to mask 7 or 9 whenever tone==0
+    // and rime==0, leaking non-matching rimes.
+    out.leaksRime = out.exactOnly && tone == 0 && rime == 0;
+    return out;
+}
+
+bool MatchesSyllables(const chewing_plus::PhraseIndex &chars,
+                      std::string_view cand,
+                      const std::vector<DecodedSyllable> &syls) {
+    size_t pos = 0;
+    for (const auto &syl : syls) {
+        if (pos >= cand.size()) {
+            return false;
+        }
+        const Utf8Char ch = NextUtf8(cand, pos);
+        const std::string_view sv(cand.data() + ch.offset, ch.len);
+        pos += ch.len;
+        if (!syl.toneless.empty() &&
+            !chars.hasCharReading(sv, syl.toneless, syl.exactOnly)) {
+            return false;
+        }
+    }
+    return pos == cand.size();
+}
+
 struct Candidate {
     std::string text;
     std::string label;
@@ -216,6 +312,13 @@ struct Session {
     size_t initialsMin = 2;
     // Likely characters for the syllable being typed (live_chars).
     bool liveChars = false;
+    // Toneless typing setting (fuzzy): libchewing stays in Standard mode while
+    // every syllable in the current buffer has an explicit tone (so 1st-tone
+    // Space like ㄐㄧ/ㄧ/ㄓ never fuzzy-expands into ㄐㄧㄡˇ/ㄧㄡˇ/ㄓㄨㄥ),
+    // and switches to Fuzzy only once a toneless syllable enters the buffer.
+    bool fuzzyEnabled = false;
+    bool bufferHasToneless = false;
+    bool engineIsFuzzy = false;
     // Commit the composition as soon as it ends in an opening bracket
     // (bracket_commit), so the application has 「 before anything is pasted.
     bool bracketCommit = true;
@@ -332,7 +435,7 @@ struct Session {
             phrase.resize(std::strlen(phrase.c_str()));
             bopomofo.resize(std::strlen(bopomofo.c_str()));
             size_t charsCount = CodePoints(phrase);
-            if (charsCount < 2) {
+            if (charsCount < 2 || IsBuiltinModernPhrase(phrase)) {
                 continue;
             }
             std::string abbr = ExtractInitials(bopomofo);
@@ -426,6 +529,30 @@ struct Session {
         plus.setLexicon(opt.english ? chewing_plus::DataCache::english(
                                           englishBuiltin, englishUser)
                                     : nullptr);
+    }
+
+    void reloadChars() {
+        chars = (!charsPath.empty() && (liveChars || fuzzyEnabled))
+                    ? chewing_plus::DataCache::chars(charsPath)
+                    : std::make_shared<chewing_plus::PhraseIndex>();
+    }
+
+    void setEngineFuzzy(bool on) {
+        if (engineIsFuzzy == on) {
+            return;
+        }
+        engineIsFuzzy = on;
+        chewing_config_set_int(raw(), "chewing.conversion_engine",
+                               on ? FUZZY_CHEWING_CONVERSION_ENGINE
+                                  : CHEWING_CONVERSION_ENGINE);
+    }
+
+    void clearTonelessIfEmpty() {
+        ChewingContext *c = raw();
+        if (!chewing_buffer_Check(c) && !chewing_bopomofo_Check(c)) {
+            bufferHasToneless = false;
+            setEngineFuzzy(false);
+        }
     }
 
     void applyOptions() { plus.setOptions(opt); }
@@ -777,6 +904,63 @@ struct Session {
         candCache.valid = true;
         candCache.currentPage = 0;
 
+        // In fuzzy mode, libchewing's FuzzyPartialPrefix expands rime-less
+        // syllables (e.g. ㄐㄧ -> ㄐㄧㄡˇ 酒, ㄧ -> ㄧㄡˇ 有, ㄓ -> ㄓㄨㄥ 中).
+        // When the user typed complete syllables, constrain the candidate list
+        // to entries matching those syllables' exact toneless readings.
+        if (engineIsFuzzy && !symbolMenu && chars && chars->size() > 0 &&
+            candCache.items.size() > 1) {
+            const std::string buffer = BufferOf(c);
+            const size_t bufLen = CodePoints(buffer);
+            const int cur = chewing_cursor_Current(c);
+            const int phoneLen = chewing_get_phoneSeqLen(c);
+            const size_t candLen = CodePoints(candCache.items[0].text);
+            if (phoneLen > 0 && static_cast<size_t>(phoneLen) == bufLen &&
+                candLen > 0 && cur >= 0 && static_cast<size_t>(cur) < bufLen) {
+                const bool backward = chewing_get_phraseChoiceRearward(c) != 0;
+                size_t begin = 0;
+                size_t end = 0;
+                if (backward) {
+                    end =
+                        std::min<size_t>(static_cast<size_t>(cur) + 1, bufLen);
+                    if (candLen <= end) {
+                        begin = end - candLen;
+                    }
+                } else {
+                    begin = static_cast<size_t>(cur);
+                    if (begin + candLen <= bufLen) {
+                        end = begin + candLen;
+                    }
+                }
+                if (end > begin && end - begin == candLen) {
+                    unsigned short *phones = chewing_get_phoneSeq(c);
+                    if (phones) {
+                        std::vector<DecodedSyllable> syls;
+                        syls.reserve(candLen);
+                        bool anyLeak = false;
+                        for (size_t k = begin; k < end; ++k) {
+                            DecodedSyllable d = DecodePhone(phones[k]);
+                            anyLeak |= d.leaksRime;
+                            syls.push_back(std::move(d));
+                        }
+                        chewing_free(phones);
+                        if (anyLeak) {
+                            std::vector<CandCache::Item> filtered;
+                            filtered.reserve(candCache.items.size());
+                            for (auto &item : candCache.items) {
+                                if (MatchesSyllables(*chars, item.text, syls)) {
+                                    filtered.push_back(std::move(item));
+                                }
+                            }
+                            if (!filtered.empty()) {
+                                candCache.items = std::move(filtered);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Apply adaptive UserHistory frecency boost once across the entire
         // list so paging past index 500 stays intact and O(1).
         const auto *hist = !symbolMenu ? activeHistory() : nullptr;
@@ -895,6 +1079,8 @@ struct Session {
         englishTap.reset();
         symbolMenu = false;
         candCache.clear();
+        bufferHasToneless = false;
+        setEngineFuzzy(false);
         chewing_cand_close(c);
         chewing_clean_preedit_buf(c);
         chewing_clean_bopomofo_buf(c);
@@ -1213,7 +1399,26 @@ struct Session {
             if (shift && easySymbol) {
                 chewing_set_easySymbolInput(c, 1);
             }
+            const bool isDefaultToneKey =
+                layout == "KB_DEFAULT" &&
+                (ascii == '3' || ascii == '4' || ascii == '6' || ascii == '7');
+            const bool probeFuzzy = fuzzyEnabled && !bufferHasToneless &&
+                                    !hadCandidates && !isDefaultToneKey &&
+                                    !ZuinOf(c).empty();
+            size_t prevBufLen = 0;
+            if (probeFuzzy) {
+                prevBufLen = CodePoints(BufferOf(c));
+                setEngineFuzzy(true);
+            }
             chewing_handle_Default(c, static_cast<int>(ascii));
+            if (probeFuzzy) {
+                if (CodePoints(BufferOf(c)) > prevBufLen &&
+                    !ZuinOf(c).empty()) {
+                    bufferHasToneless = true;
+                } else {
+                    setEngineFuzzy(false);
+                }
+            }
             chewing_set_easySymbolInput(c, 0);
         } else if (isBackspace) {
             if (!chewing_buffer_Check(c) && !chewing_bopomofo_Check(c)) {
@@ -1224,6 +1429,8 @@ struct Session {
                 plus.reset();
                 symbolMenu = false;
                 candCache.clear();
+                bufferHasToneless = false;
+                setEngineFuzzy(false);
                 chewing_cand_close(c);
                 chewing_clean_preedit_buf(c);
                 chewing_clean_bopomofo_buf(c);
@@ -1242,6 +1449,8 @@ struct Session {
                 plus.reset();
                 symbolMenu = false;
                 candCache.clear();
+                bufferHasToneless = false;
+                setEngineFuzzy(false);
                 chewing_cand_close(c);
                 chewing_clean_preedit_buf(c);
                 chewing_clean_bopomofo_buf(c);
@@ -1302,6 +1511,7 @@ struct Session {
         if (commitAtOpeningBracket()) {
             absorb = 1;
         }
+        clearTonelessIfEmpty();
         if (!hadCandidates || absorb) {
             candCache.clear();
         }
@@ -1444,17 +1654,19 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
         s->candCache.clear();
         s->refresh();
     } else if (key == "fuzzy") {
-        chewing_config_set_int(S(session)->raw(), "chewing.conversion_engine",
-                               on("fuzzy") ? FUZZY_CHEWING_CONVERSION_ENGINE
-                                           : CHEWING_CONVERSION_ENGINE);
-        S(session)->candCache.clear();
-        S(session)->refresh();
+        auto *s = S(session);
+        s->fuzzyEnabled = on("fuzzy") != 0;
+        if (!s->fuzzyEnabled) {
+            s->bufferHasToneless = false;
+        }
+        s->setEngineFuzzy(s->fuzzyEnabled && s->bufferHasToneless);
+        s->reloadChars();
+        s->candCache.clear();
+        s->refresh();
     } else if (key == "live_chars") {
         auto *s = S(session);
         s->liveChars = on("live_chars");
-        s->chars = s->liveChars && !s->charsPath.empty()
-                       ? chewing_plus::DataCache::chars(s->charsPath)
-                       : std::make_shared<chewing_plus::PhraseIndex>();
+        s->reloadChars();
         s->refresh();
     } else if (key == "initials_min") {
         // Below 2 every lone initial would list thousands of phrases.
@@ -1552,6 +1764,7 @@ chewing_plus_session *chewing_plus_new(const char *chewing_sys_path,
     }
     auto *session = new Session();
     session->ctx.reset(raw);
+    SeedModernPhrases(raw);
     session->opt.emojiPrefix = chewing_plus::EmojiPrefix::Parse(";;");
     session->opt.emojiDoubleTapMs = 300;
     session->englishTap.setWindowMs(300);
@@ -1658,10 +1871,9 @@ void chewing_plus_set_chars_path(chewing_plus_session *session,
     }
     auto *s = S(session);
     s->charsPath = path;
-    if (s->liveChars) {
-        s->chars = chewing_plus::DataCache::chars(path);
-        s->refresh();
-    }
+    s->reloadChars();
+    s->candCache.clear();
+    s->refresh();
 }
 
 void chewing_plus_set_phrases_path(chewing_plus_session *session,
@@ -2008,6 +2220,8 @@ void chewing_plus_reset(chewing_plus_session *session) {
     s->englishTap.reset();
     s->symbolMenu = false;
     s->candCache.clear();
+    s->bufferHasToneless = false;
+    s->setEngineFuzzy(false);
     chewing_cand_close(c);
     chewing_clean_preedit_buf(c);
     chewing_clean_bopomofo_buf(c);
@@ -2234,7 +2448,6 @@ char **chewing_plus_user_phrases(chewing_plus_session *session, size_t *count) {
         unsigned int blen = 0;
         size_t scanned = 0;
         while (chewing_userphrase_has_next(c, &plen, &blen) && scanned < 2000) {
-            ++scanned;
             std::string phrase(plen, '\0');
             std::string bopomofo(blen, '\0');
             if (chewing_userphrase_get(c, phrase.data(), plen, bopomofo.data(),
@@ -2242,6 +2455,10 @@ char **chewing_plus_user_phrases(chewing_plus_session *session, size_t *count) {
                 break;
             }
             phrase.resize(std::strlen(phrase.c_str()));
+            if (IsBuiltinModernPhrase(phrase)) {
+                continue;
+            }
+            ++scanned;
             addCandidate(std::move(phrase), false);
         }
     }
