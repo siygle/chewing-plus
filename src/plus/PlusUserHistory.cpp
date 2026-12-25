@@ -248,8 +248,7 @@ void UserHistory::clear() {
     }
 }
 
-void UserHistory::pruneLocked(std::unordered_map<std::string, Entry> &table,
-                              size_t maxEntries, int64_t nowSec) {
+void UserHistory::pruneLocked(Table &table, size_t maxEntries, int64_t nowSec) {
     if (table.size() <= maxEntries) {
         return;
     }
@@ -311,8 +310,7 @@ bool UserHistory::saveIfDirty(int64_t nowSec, bool force) {
         }
         out << "# chewing-plus usage v1\n";
         out << "# kind\ttext\tabbr\tcount\tlast_used_epoch\n";
-        auto writeTable = [&](char kindChar,
-                              const std::unordered_map<std::string, Entry> &t) {
+        auto writeTable = [&](char kindChar, const Table &t) {
             for (const auto &[k, e] : t) {
                 if (e.count <= 0.01) {
                     continue;
@@ -361,14 +359,14 @@ size_t UserHistory::charCount() const {
 
 bool UserHistory::hasPhrase(std::string_view text) const {
     std::shared_lock<std::shared_mutex> lock(mu_);
-    return phrases_.find(std::string(text)) != phrases_.end();
+    return phrases_.find(text) != phrases_.end();
 }
 
 double UserHistory::score(Kind kind, std::string_view text, uint32_t baseFreq,
                           int64_t nowSec) const {
     std::shared_lock<std::shared_mutex> lock(mu_);
     const auto &table = (kind == Kind::Phrase) ? phrases_ : chars_;
-    auto it = table.find(std::string(text));
+    auto it = table.find(text);
     const Entry *e = (it == table.end()) ? nullptr : &it->second;
     return computeScore(e, baseFreq, nowSec);
 }
@@ -377,7 +375,7 @@ double UserHistory::boost(Kind kind, std::string_view text,
                           int64_t nowSec) const {
     std::shared_lock<std::shared_mutex> lock(mu_);
     const auto &table = (kind == Kind::Phrase) ? phrases_ : chars_;
-    auto it = table.find(std::string(text));
+    auto it = table.find(text);
     if (it == table.end()) {
         return 0.0;
     }

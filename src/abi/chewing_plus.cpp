@@ -270,6 +270,33 @@ struct Session {
     std::string panelInput;
     int panelKind = CHEWING_PLUS_PANEL_NONE;
     std::vector<Candidate> cands;
+    // Cached full candidate list for the current libchewing Selecting state.
+    // Built with a single chewing_cand_Enumerate() pass (while libchewing sits
+    // at page 0) so page up/down slices in memory without calling libchewing's
+    // expensive all_candidates() / decoder.rank() on every turn.
+    struct CandCache {
+        struct Item {
+            std::string text;
+            int origIndex = 0;
+        };
+        bool valid = false;
+        int pageSize = 10;
+        int currentPage = 0;
+        std::vector<Item> items;
+
+        void clear() {
+            valid = false;
+            currentPage = 0;
+            items.clear();
+        }
+        int totalPages() const {
+            if (items.empty() || pageSize <= 0) {
+                return 0;
+            }
+            return (static_cast<int>(items.size()) + pageSize - 1) / pageSize;
+        }
+    };
+    CandCache candCache;
     std::string pendingCommit;
     std::string takenCommit;
     // Current value of every setting, by key (settings.inc).
@@ -509,7 +536,7 @@ struct Session {
                 aux = plus.englishHint(c);
             }
             fillChewingCandidates(c);
-            if (chewing_cand_TotalPage(c) <= 0) {
+            if (!candCache.valid) {
                 symbolMenu = false;
             } else if (zuin.empty() && !symbolMenu && len > 0 && cur >= 0 &&
                        static_cast<size_t>(cur) < len) {
@@ -593,7 +620,7 @@ struct Session {
         replaceReading = false;
         suggChars = false;
         if (sensitive || panelKind != CHEWING_PLUS_PANEL_NONE ||
-            chewing_cand_TotalPage(c) > 0) {
+            candCache.valid) {
             return;
         }
         std::string buffer = BufferOf(c);
@@ -721,82 +748,116 @@ struct Session {
                              [this](const std::string &t) { commitText(t); });
     }
 
-    void fillChewingCandidates(ChewingContext *c) {
-        int pageSize = chewing_cand_ChoicePerPage(c);
+    void populateCandCache(ChewingContext *c) {
+        candCache.clear();
+        const int pageSize = chewing_cand_ChoicePerPage(c);
         if (pageSize <= 0) {
             return;
         }
-        if (chewing_cand_TotalPage(c) > 0) {
-            const int curPage = chewing_cand_CurrentPage(c);
-            const int total = chewing_cand_TotalChoice(c);
-            const auto *hist = !symbolMenu ? activeHistory() : nullptr;
-            bool ranked = false;
-            if (hist && total > 1) {
-                const int limit = std::min(total, 500);
-                const int64_t nowSec = chewing_plus::UserHistory::nowSeconds();
-                struct RankedCand {
-                    int globalIdx = 0;
-                    std::string text;
-                    double score = 0.0;
-                };
-                std::vector<RankedCand> all;
-                all.reserve(static_cast<size_t>(limit));
-                bool anyBoost = false;
-                for (int i = 0; i < limit; ++i) {
-                    const char *s = chewing_cand_string_by_index_static(c, i);
-                    std::string txt = s ? s : "";
-                    const auto kind =
-                        CodePoints(txt) == 1
-                            ? chewing_plus::UserHistory::Kind::Char
-                            : chewing_plus::UserHistory::Kind::Phrase;
-                    const double b = hist->boost(kind, txt, nowSec);
-                    if (b > 0.0) {
-                        anyBoost = true;
-                    }
-                    const double base =
-                        12.0 - 1.5 * std::log2(1.0 + static_cast<double>(i));
-                    all.push_back({i, std::move(txt), base + b});
+        candCache.pageSize = pageSize;
+        // Single-pass enumeration from libchewing:
+        // - When not in Selecting state, chewing_cand_Enumerate() is a no-op
+        //   and chewing_cand_hasNext() returns 0 without calling
+        //   all_candidates().
+        // - When in Selecting state at page 0 (maintained by virtual paging),
+        //   chewing_cand_Enumerate() computes all_candidates() ONCE and yields
+        //   every candidate 0..total-1.
+        const int libPage = chewing_cand_CurrentPage(c);
+        const int baseIndex = libPage > 0 ? libPage * pageSize : 0;
+        chewing_cand_Enumerate(c);
+        int idx = 0;
+        while (chewing_cand_hasNext(c)) {
+            const char *s = chewing_cand_String_static(c);
+            candCache.items.push_back({s ? s : "", baseIndex + idx});
+            ++idx;
+        }
+        if (candCache.items.empty()) {
+            return;
+        }
+        candCache.valid = true;
+        candCache.currentPage = 0;
+
+        // Apply adaptive UserHistory frecency boost once across the entire
+        // list so paging past index 500 stays intact and O(1).
+        const auto *hist = !symbolMenu ? activeHistory() : nullptr;
+        if (hist && candCache.items.size() > 1) {
+            const int64_t nowSec = chewing_plus::UserHistory::nowSeconds();
+            const size_t n = candCache.items.size();
+            std::vector<double> scores(n);
+            bool anyBoost = false;
+            for (size_t i = 0; i < n; ++i) {
+                const auto kind = CodePoints(candCache.items[i].text) == 1
+                                      ? chewing_plus::UserHistory::Kind::Char
+                                      : chewing_plus::UserHistory::Kind::Phrase;
+                const double b =
+                    hist->boost(kind, candCache.items[i].text, nowSec);
+                if (b > 0.0) {
+                    anyBoost = true;
                 }
-                if (anyBoost) {
-                    std::stable_sort(
-                        all.begin(), all.end(),
-                        [](const RankedCand &a, const RankedCand &b) {
-                            return a.score > b.score + 1e-9;
-                        });
-                    const int start = curPage * pageSize;
-                    const int end = std::min(start + pageSize, limit);
-                    for (int i = start; i < end; ++i) {
-                        const int slot = i - start;
-                        Candidate cand;
-                        cand.text = std::move(all[i].text);
-                        cand.kind = CHEWING_PLUS_CAND_CHEWING;
-                        cand.index = all[i].globalIdx;
-                        if (slot < 10 &&
-                            slot < static_cast<int>(selKeys.size())) {
-                            cand.label = std::string(1, selKeys[slot]) + ". ";
-                        }
-                        cands.push_back(std::move(cand));
-                    }
-                    ranked = true;
+                const double base =
+                    12.0 - 1.5 * std::log2(1.0 + static_cast<double>(i));
+                scores[i] = base + b;
+            }
+            if (anyBoost) {
+                std::vector<size_t> order(n);
+                for (size_t i = 0; i < n; ++i) {
+                    order[i] = i;
+                }
+                std::stable_sort(order.begin(), order.end(),
+                                 [&scores](size_t a, size_t b) {
+                                     return scores[a] > scores[b] + 1e-9;
+                                 });
+                std::vector<CandCache::Item> sorted;
+                sorted.reserve(n);
+                for (size_t i : order) {
+                    sorted.push_back(std::move(candCache.items[i]));
+                }
+                candCache.items = std::move(sorted);
+            }
+        }
+    }
+
+    void fillChewingCandidates(ChewingContext *c) {
+        if (!candCache.valid) {
+            populateCandCache(c);
+        } else {
+            const int ps = chewing_cand_ChoicePerPage(c);
+            if (ps > 0 && ps != candCache.pageSize) {
+                candCache.pageSize = ps;
+                const int pages = candCache.totalPages();
+                if (candCache.currentPage >= pages) {
+                    candCache.currentPage = pages > 0 ? pages - 1 : 0;
                 }
             }
-            if (!ranked) {
-                chewing_cand_Enumerate(c);
-                int index = 0;
-                while (chewing_cand_hasNext(c) && index < pageSize) {
-                    const char *s = chewing_cand_String_static(c);
-                    Candidate cand;
-                    cand.text = s ? s : "";
-                    cand.kind = CHEWING_PLUS_CAND_CHEWING;
-                    cand.index = curPage * pageSize + index;
-                    if (index < 10 &&
-                        index < static_cast<int>(selKeys.size())) {
-                        cand.label = std::string(1, selKeys[index]) + ". ";
-                    }
-                    cands.push_back(std::move(cand));
-                    index++;
-                }
+        }
+        if (!candCache.valid || candCache.items.empty()) {
+            return;
+        }
+        const int pageSize = candCache.pageSize;
+        const int start = candCache.currentPage * pageSize;
+        const int total = static_cast<int>(candCache.items.size());
+        const int end = std::min(start + pageSize, total);
+        for (int i = start; i < end; ++i) {
+            const int slot = i - start;
+            Candidate cand;
+            cand.text = candCache.items[i].text;
+            cand.kind = CHEWING_PLUS_CAND_CHEWING;
+            cand.index = candCache.items[i].origIndex;
+            if (slot < 10 && slot < static_cast<int>(selKeys.size())) {
+                cand.label = std::string(1, selKeys[slot]) + ". ";
             }
+            cands.push_back(std::move(cand));
+        }
+    }
+
+    // Fast path for page switches within the cached candidate list:
+    // preedit, cursor, highlight, aux, and suggestions do not change.
+    void refreshPageOnly() {
+        cands.clear();
+        fillChewingCandidates(raw());
+        bumpRevision();
+        if (cb.updated) {
+            cb.updated(cb.user);
         }
     }
 
@@ -833,6 +894,7 @@ struct Session {
         plus.reset();
         englishTap.reset();
         symbolMenu = false;
+        candCache.clear();
         chewing_cand_close(c);
         chewing_clean_preedit_buf(c);
         chewing_clean_bopomofo_buf(c);
@@ -846,28 +908,59 @@ struct Session {
         refresh();
     }
 
+    // Switch to the next phrase length (or wrap back to the longest), just
+    // like libchewing's PhraseSelector::next(). Returns false when there is
+    // only one selection point (e.g. a single character or symbol menu).
+    bool rotateSelectionPoint(ChewingContext *c) {
+        if (chewing_cand_list_has_next(c) == 1) {
+            chewing_cand_list_next(c);
+            candCache.clear();
+            refresh();
+            return true;
+        }
+        if (chewing_cand_list_has_prev(c) == 1) {
+            chewing_cand_list_first(c);
+            candCache.clear();
+            refresh();
+            return true;
+        }
+        return false;
+    }
+
     // Wrap from the last page to the first and back, like fcitx5-chewing.
     bool page(bool next) {
         ChewingContext *c = raw();
-        if (cands.empty() || chewing_cand_TotalPage(c) <= 0) {
+        if (!candCache.valid || candCache.items.empty()) {
             return false;
         }
-        const int current = chewing_cand_CurrentPage(c);
-        if (next) {
-            if (current == chewing_cand_TotalPage(c) - 1) {
-                chewing_handle_Down(c);
-            } else {
-                chewing_handle_PageDown(c);
-            }
-        } else if (current == 0 && (chewing_cand_list_has_next(c) == 1 ||
-                                    chewing_cand_list_has_prev(c) == 1)) {
-            chewing_handle_Down(c);
-        } else {
-            chewing_handle_PageUp(c);
+        const int pages = candCache.totalPages();
+        if (pages <= 0) {
+            return false;
         }
-        const bool changed = chewing_keystroke_CheckAbsorb(c) != 0;
-        refresh();
-        return changed;
+        if (next) {
+            if (candCache.currentPage + 1 < pages) {
+                ++candCache.currentPage;
+                refreshPageOnly();
+                return true;
+            }
+            if (rotateSelectionPoint(c)) {
+                return true;
+            }
+            candCache.currentPage = 0;
+            refreshPageOnly();
+            return true;
+        }
+        if (candCache.currentPage > 0) {
+            --candCache.currentPage;
+            refreshPageOnly();
+            return true;
+        }
+        if (rotateSelectionPoint(c)) {
+            return true;
+        }
+        candCache.currentPage = pages - 1;
+        refreshPageOnly();
+        return true;
     }
 
     bool toggleEnglish() {
@@ -880,33 +973,29 @@ struct Session {
 
     void selectChewing(ChewingContext *c, int globalIndex,
                        const std::string &candText) {
-        int pageSize = chewing_get_candPerPage(c);
-        if (pageSize <= 0 || globalIndex < 0) {
+        if (globalIndex < 0) {
             return;
         }
-        int page = globalIndex / pageSize;
-        int off = globalIndex % pageSize;
-        if (page < 0 || page >= chewing_cand_TotalPage(c)) {
-            return;
-        }
-        if (off < 0 || off >= static_cast<int>(selKeys.size())) {
-            return;
-        }
-        int lastPage = chewing_cand_CurrentPage(c);
-        while (page != chewing_cand_CurrentPage(c)) {
-            if (page < chewing_cand_CurrentPage(c)) {
+        // Virtual paging keeps libchewing at page 0, so
+        // chewing_cand_choose_by_index(c, globalIndex) selects directly in a
+        // single call without paging Left/Right through libchewing.
+        const int libPage = chewing_cand_CurrentPage(c);
+        const int pageSize = chewing_get_candPerPage(c);
+        int offset = globalIndex - libPage * pageSize;
+        if (libPage > 0 && offset < 0) {
+            int targetPage = pageSize > 0 ? globalIndex / pageSize : 0;
+            int lastPage = libPage;
+            while (targetPage < chewing_cand_CurrentPage(c)) {
                 chewing_handle_Left(c);
+                if (lastPage == chewing_cand_CurrentPage(c)) {
+                    break;
+                }
+                lastPage = chewing_cand_CurrentPage(c);
             }
-            if (page > chewing_cand_CurrentPage(c)) {
-                chewing_handle_Right(c);
-            }
-            if (lastPage == chewing_cand_CurrentPage(c)) {
-                break;
-            }
-            lastPage = chewing_cand_CurrentPage(c);
+            offset = globalIndex - chewing_cand_CurrentPage(c) * pageSize;
         }
-        chewing_handle_Default(c, static_cast<unsigned char>(selKeys[off]));
-        if (chewing_keystroke_CheckIgnore(c)) {
+        candCache.clear();
+        if (offset < 0 || chewing_cand_choose_by_index(c, offset) != 0) {
             return;
         }
         recordManualPick(candText);
@@ -951,6 +1040,7 @@ struct Session {
             const bool watched = ev.key == CHEWING_PLUS_KEY_SHIFT_R;
             if (englishTap.onKey(watched, release, now) && !sensitive &&
                 toggleEnglish()) {
+                candCache.clear();
                 refresh();
                 return 1;
             }
@@ -987,6 +1077,7 @@ struct Session {
         if (!sensitive) {
             if (opt.english && englishCombo && isSpace && ctrl && shift &&
                 !alt && toggleEnglish()) {
+                candCache.clear();
                 refresh();
                 return 1;
             }
@@ -1019,6 +1110,7 @@ struct Session {
                 }
                 if (digit >= 0 && digit < static_cast<int>(sugg.size())) {
                     selectSuggestion(c, digit);
+                    candCache.clear();
                     refresh();
                     return 1;
                 }
@@ -1031,6 +1123,7 @@ struct Session {
                 c, ctrl ? 0 : plusAscii, ctrl, isBackspace, isEscape, isReturn,
                 isSpace, [this](const std::string &t) { commitText(t); });
             if (handled == chewing_plus::Handled::Yes) {
+                candCache.clear();
                 refresh();
                 return 1;
             }
@@ -1050,24 +1143,61 @@ struct Session {
             return 1;
         }
 
-        const bool hadCandidates = chewing_cand_TotalPage(c) > 0;
-        if (hadCandidates && !symbolMenu && ascii >= 0x20 && ascii < 0x7f &&
-            !ctrl && ev.key == CHEWING_PLUS_KEY_NONE) {
-            auto pos = selKeys.find(static_cast<char>(ascii));
-            if (pos != std::string::npos) {
-                int slot = 0;
-                for (const auto &cand : cands) {
-                    if (cand.kind != CHEWING_PLUS_CAND_CHEWING) {
-                        continue;
+        const bool hadCandidates = candCache.valid && !candCache.items.empty();
+        if (hadCandidates) {
+            if (ascii >= 0x20 && ascii < 0x7f && !ctrl &&
+                ev.key == CHEWING_PLUS_KEY_NONE) {
+                auto pos = selKeys.find(static_cast<char>(ascii));
+                if (pos != std::string::npos) {
+                    int slot = 0;
+                    for (const auto &cand : cands) {
+                        if (cand.kind != CHEWING_PLUS_CAND_CHEWING) {
+                            continue;
+                        }
+                        if (slot == static_cast<int>(pos)) {
+                            const Candidate chosen = cand;
+                            selectChewing(c, chosen.index, chosen.text);
+                            commitAtOpeningBracket();
+                            refresh();
+                            return 1;
+                        }
+                        ++slot;
                     }
-                    if (slot == static_cast<int>(pos)) {
-                        const Candidate chosen = cand;
-                        selectChewing(c, chosen.index, chosen.text);
-                        commitAtOpeningBracket();
-                        refresh();
+                    // Out-of-range selection key on a short last page: absorb
+                    // without letting libchewing pick from its page 0.
+                    return 1;
+                }
+            }
+            if (!shift && !ctrl && !alt) {
+                const int pages = candCache.totalPages();
+                if (ev.key == CHEWING_PLUS_KEY_PAGE_DOWN ||
+                    ev.key == CHEWING_PLUS_KEY_RIGHT) {
+                    candCache.currentPage = (candCache.currentPage + 1 < pages)
+                                                ? (candCache.currentPage + 1)
+                                                : 0;
+                    refreshPageOnly();
+                    return 1;
+                }
+                if (ev.key == CHEWING_PLUS_KEY_PAGE_UP ||
+                    ev.key == CHEWING_PLUS_KEY_LEFT) {
+                    candCache.currentPage = (candCache.currentPage > 0)
+                                                ? (candCache.currentPage - 1)
+                                                : (pages - 1);
+                    refreshPageOnly();
+                    return 1;
+                }
+                if (ev.key == CHEWING_PLUS_KEY_DOWN || isSpace) {
+                    if (candCache.currentPage + 1 < pages) {
+                        ++candCache.currentPage;
+                        refreshPageOnly();
                         return 1;
                     }
-                    ++slot;
+                    if (rotateSelectionPoint(c)) {
+                        return 1;
+                    }
+                    candCache.currentPage = 0;
+                    refreshPageOnly();
+                    return 1;
                 }
             }
         }
@@ -1092,6 +1222,8 @@ struct Session {
             chewing_handle_Backspace(c);
             if (!chewing_buffer_Check(c) && !chewing_bopomofo_Check(c)) {
                 plus.reset();
+                symbolMenu = false;
+                candCache.clear();
                 chewing_cand_close(c);
                 chewing_clean_preedit_buf(c);
                 chewing_clean_bopomofo_buf(c);
@@ -1108,6 +1240,8 @@ struct Session {
             chewing_handle_Del(c);
             if (!chewing_buffer_Check(c) && !chewing_bopomofo_Check(c)) {
                 plus.reset();
+                symbolMenu = false;
+                candCache.clear();
                 chewing_cand_close(c);
                 chewing_clean_preedit_buf(c);
                 chewing_clean_bopomofo_buf(c);
@@ -1154,7 +1288,9 @@ struct Session {
             return 0;
         }
         if (!hadCandidates && ascii == '`' && !ctrl &&
-            ev.key == CHEWING_PLUS_KEY_NONE && chewing_cand_TotalPage(c) > 0) {
+            ev.key == CHEWING_PLUS_KEY_NONE) {
+            // Tentatively mark symbol menu; refresh() clears it if no
+            // candidate list actually opened.
             symbolMenu = true;
         }
         int absorb = chewing_keystroke_CheckAbsorb(c);
@@ -1165,6 +1301,9 @@ struct Session {
         plus.afterChewingKey(c, trackAscii, isBackspace);
         if (commitAtOpeningBracket()) {
             absorb = 1;
+        }
+        if (!hadCandidates || absorb) {
+            candCache.clear();
         }
         refresh();
         return absorb ? 1 : 0;
@@ -1178,7 +1317,7 @@ struct Session {
             return false;
         }
         ChewingContext *c = raw();
-        if (chewing_cand_TotalChoice(c) > 0 || chewing_bopomofo_Check(c)) {
+        if (chewing_bopomofo_Check(c)) {
             return false;
         }
         const std::string buffer = BufferOf(c);
@@ -1188,6 +1327,9 @@ struct Session {
         const int cursor = chewing_cursor_Current(c);
         if (cursor < 0 || static_cast<size_t>(cursor) != CodePoints(buffer)) {
             return false; // Typed in the middle: keep editing.
+        }
+        if (chewing_cand_TotalChoice(c) > 0) {
+            return false;
         }
         flush(CHEWING_PLUS_FLUSH_DEFAULT);
         return true;
@@ -1299,11 +1441,13 @@ void ApplySetting(chewing_plus_session *session, const std::string &key) {
         if (s->adaptiveSuggestions) {
             s->syncLibchewingUserPhrases();
         }
+        s->candCache.clear();
         s->refresh();
     } else if (key == "fuzzy") {
         chewing_config_set_int(S(session)->raw(), "chewing.conversion_engine",
                                on("fuzzy") ? FUZZY_CHEWING_CONVERSION_ENGINE
                                            : CHEWING_CONVERSION_ENGINE);
+        S(session)->candCache.clear();
         S(session)->refresh();
     } else if (key == "live_chars") {
         auto *s = S(session);
@@ -1559,6 +1703,7 @@ void chewing_plus_set_usage_path(chewing_plus_session *session,
     if (s->adaptiveSuggestions) {
         s->syncLibchewingUserPhrases();
     }
+    s->candCache.clear();
     s->refresh();
 }
 
@@ -1570,6 +1715,7 @@ void chewing_plus_clear_usage(chewing_plus_session *session) {
     if (s->usage) {
         s->usage->clear();
     }
+    s->candCache.clear();
     s->refresh();
 }
 
@@ -1592,6 +1738,7 @@ void chewing_plus_select_suggestion(chewing_plus_session *session, int index) {
     }
     auto *s = S(session);
     s->selectSuggestion(s->raw(), index);
+    s->candCache.clear();
     s->refresh();
 }
 
@@ -1725,7 +1872,11 @@ void chewing_plus_set_sensitive(chewing_plus_session *session, int enabled) {
         return;
     }
     auto *s = S(session);
-    s->sensitive = enabled != 0;
+    const bool next = enabled != 0;
+    if (s->sensitive == next) {
+        return;
+    }
+    s->sensitive = next;
     s->applyAdaptiveOptions();
     if (s->sensitive) {
         // Drop an open Plus panel. The Chewing buffer is left alone; the
@@ -1733,6 +1884,7 @@ void chewing_plus_set_sensitive(chewing_plus_session *session, int enabled) {
         s->plus.reset();
         s->englishTap.reset();
     }
+    s->candCache.clear();
     s->refresh();
 }
 
@@ -1827,6 +1979,7 @@ int chewing_plus_toggle_english(chewing_plus_session *session) {
     if (!s->toggleEnglish()) {
         return 0;
     }
+    s->candCache.clear();
     s->refresh();
     return 1;
 }
@@ -1841,6 +1994,7 @@ void chewing_plus_insert_text(chewing_plus_session *session, const char *utf8) {
     }
     s->plus.insertDictation(s->raw(), utf8,
                             [s](const std::string &t) { s->commitText(t); });
+    s->candCache.clear();
     s->refresh();
 }
 
@@ -1853,6 +2007,7 @@ void chewing_plus_reset(chewing_plus_session *session) {
     s->plus.reset();
     s->englishTap.reset();
     s->symbolMenu = false;
+    s->candCache.clear();
     chewing_cand_close(c);
     chewing_clean_preedit_buf(c);
     chewing_clean_bopomofo_buf(c);

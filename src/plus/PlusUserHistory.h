@@ -15,6 +15,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <shared_mutex>
 #include <string>
 #include <string_view>
@@ -100,17 +101,25 @@ private:
         bool fromUserDict = false;
     };
 
+    struct StringHash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const noexcept {
+            return std::hash<std::string_view>{}(s);
+        }
+    };
+    using Table =
+        std::unordered_map<std::string, Entry, StringHash, std::equal_to<>>;
+
     static double decayCount(double count, int64_t lastUsedSec, int64_t nowSec);
     static double computeScore(const Entry *entry, uint32_t baseFreq,
                                int64_t nowSec);
     void loadFromFileLocked(const std::string &path, bool merge);
-    void pruneLocked(std::unordered_map<std::string, Entry> &table,
-                     size_t maxEntries, int64_t nowSec);
+    void pruneLocked(Table &table, size_t maxEntries, int64_t nowSec);
 
     mutable std::shared_mutex mu_;
     std::string path_;
-    std::unordered_map<std::string, Entry> phrases_;
-    std::unordered_map<std::string, Entry> chars_;
+    Table phrases_;
+    Table chars_;
     size_t dirtyOps_ = 0;
     int64_t lastSaveSec_ = 0;
     int64_t loadedMtime_ = 0;

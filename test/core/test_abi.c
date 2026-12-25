@@ -1298,6 +1298,114 @@ static void test_candidate_adaptive_ranking(const char *sys) {
     session = saved;
 }
 
+static void test_candidate_paging_deep_and_symbol(const char *sys) {
+    char dir_tmpl[] = "/tmp/chewing-plus-deeppage-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    chewing_plus_session *saved = session;
+    chewing_plus_session *s = NULL;
+    char page0_first[32] = "";
+    char page55_pick[32] = "";
+    char sym_page0[32] = "";
+    int i;
+
+    if (!dir) {
+        check(0, "deeppage temp dir");
+        return;
+    }
+    s = chewing_plus_new(sys, dir);
+    check(s != NULL, "deeppage session");
+    if (!s) {
+        return;
+    }
+    session = s;
+    chewing_plus_set_setting(s, "fuzzy", "1");
+    chewing_plus_set_setting(s, "adaptive_suggestions", "1");
+    chewing_plus_set_setting(s, "live_chars", "0");
+
+    /* Seed usage history so adaptive candidate re-ranking runs. */
+    reset();
+    type_text("u ");
+    tap(CHEWING_PLUS_KEY_RETURN, 0, 0);
+    (void)chewing_plus_take_commit(s);
+
+    /* Open candidates for ㄧ (>1000 candidates in fuzzy mode). */
+    reset();
+    type_text("u ");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    check(chewing_plus_candidate_count(s) == 10, "ㄧ page 0 has 10 candidates");
+    if (chewing_plus_candidate_count(s) > 0) {
+        snprintf(page0_first, sizeof(page0_first), "%s",
+                 chewing_plus_candidate(s, 0));
+    }
+
+    /* Page past index 500 (55 pages forward): must stay non-empty. */
+    for (i = 0; i < 55; i++) {
+        if (i % 2 == 0) {
+            check(chewing_plus_page(s, 1) == 1, "deep page forward via API");
+        } else {
+            tap(CHEWING_PLUS_KEY_PAGE_DOWN, 0, 0);
+        }
+    }
+    check(chewing_plus_candidate_count(s) >= 3,
+          "page 55 (>500th candidate) still has candidates");
+    if (chewing_plus_candidate_count(s) >= 3) {
+        snprintf(page55_pick, sizeof(page55_pick), "%s",
+                 chewing_plus_candidate(s, 2));
+        check(strcmp(page55_pick, page0_first) != 0,
+              "page 55 candidate differs from page 0");
+    }
+
+    /* No-op set_sensitive(0) (called on every key event by fcitx5/IBus)
+     * must not reset the virtual page back to page 0. */
+    chewing_plus_set_sensitive(s, 0);
+    check(chewing_plus_candidate_count(s) >= 3 &&
+              strcmp(chewing_plus_candidate(s, 2), page55_pick) == 0,
+          "no-op set_sensitive preserves current candidate page");
+
+    /* Pick candidate #3 (index 2) on page 55 via digit key '3'. */
+    tap(CHEWING_PLUS_KEY_NONE, '3', 0);
+    check(chewing_plus_candidate_count(s) == 0,
+          "picking on page 55 closes candidate list");
+    check(strcmp(preedit(), page55_pick) == 0,
+          "picking on page 55 selects the exact candidate from page 55");
+
+    /* Page up from page 0 wraps to last page, then page down wraps to page 0.
+     */
+    reset();
+    type_text("u ");
+    tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
+    tap(CHEWING_PLUS_KEY_PAGE_UP, 0, 0);
+    check(chewing_plus_candidate_count(s) > 0 &&
+              strcmp(chewing_plus_candidate(s, 0), page0_first) != 0,
+          "PageUp from page 0 wraps to last page");
+    tap(CHEWING_PLUS_KEY_PAGE_DOWN, 0, 0);
+    check(chewing_plus_candidate_count(s) > 0 &&
+              strcmp(chewing_plus_candidate(s, 0), page0_first) == 0,
+          "PageDown from last page wraps back to page 0");
+
+    /* Symbol menu (`) virtual paging and selection on page 1. */
+    reset();
+    tap(CHEWING_PLUS_KEY_NONE, '`', 0);
+    check(chewing_plus_candidate_count(s) > 0, "symbol menu opens");
+    if (chewing_plus_candidate_count(s) > 0) {
+        snprintf(sym_page0, sizeof(sym_page0), "%s",
+                 chewing_plus_candidate(s, 0));
+        tap(CHEWING_PLUS_KEY_PAGE_DOWN, 0, 0);
+        check(chewing_plus_candidate_count(s) > 0 &&
+                  strcmp(chewing_plus_candidate(s, 0), sym_page0) != 0,
+              "symbol menu PageDown advances to page 1");
+        tap(CHEWING_PLUS_KEY_NONE, '1', 0);
+        /* Either entered a level-2 submenu or inserted a symbol; either way
+         * page 0 of the old menu is no longer showing. */
+        check(chewing_plus_candidate_count(s) == 0 ||
+                  strcmp(chewing_plus_candidate(s, 0), sym_page0) != 0,
+              "symbol menu selection on page 1 takes effect");
+    }
+
+    chewing_plus_free(s);
+    session = saved;
+}
+
 int main(void) {
     const char *sys = find_sys_path();
     char user_tmpl[] = "/tmp/chewing-plus-abi-XXXXXX";
@@ -1370,6 +1478,7 @@ int main(void) {
     test_bracket_commit();
     test_candidate_highlight();
     test_candidate_adaptive_ranking(sys);
+    test_candidate_paging_deep_and_symbol(sys);
 
     /* Voice hotword ranking: explicit user overlay + frecency, filtering out
      * sentence-length or punctuated entries. */

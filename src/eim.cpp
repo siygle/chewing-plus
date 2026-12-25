@@ -324,8 +324,15 @@ public:
 
     void nextCandidate() override {
         if (cursor_ + 1 == size()) {
-            next();
-            cursor_ = 0;
+            if (plusPanel_) {
+                cursor_ = 0;
+                ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
+            } else {
+                // next() triggers updateUI() -> inputPanel().reset(), which
+                // replaces this candidate list with a fresh one at cursor 0.
+                // Do not touch member state after next().
+                next();
+            }
         } else {
             cursor_ += 1;
             ic_->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -859,7 +866,7 @@ void ChewingEngine::keyEvent(const InputMethodEntry & /*entry*/,
     // Arrow keys move the highlight in a Plus panel; Enter then picks it.
     if (!keyEvent.isRelease() &&
         chewing_plus_panel(s) != CHEWING_PLUS_PANEL_NONE) {
-        auto *list = ic->inputPanel().candidateList().get();
+        auto list = ic->inputPanel().candidateList();
         const Key &key = keyEvent.key();
         if (list && (key.check(FcitxKey_Down) || key.check(FcitxKey_Up))) {
             if (auto *m = list->toCursorMovable()) {
