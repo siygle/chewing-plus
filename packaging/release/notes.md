@@ -1,5 +1,15 @@
 新酷音 Plus：在新酷音上加入 emoji、計算機、英文模式與本機語音輸入。基於 [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) 與 libchewing 0.14。功能說明請看 [README](https://github.com/siygle/chewing-plus#readme)。
 
+## 6.4.2
+
+- **效能：修復切換選字上下頁明顯卡頓與凍結**：
+  - 選字開啟時建立候選快取並改用虛擬翻頁，不再於每次翻頁時透過 `chewing_cand_string_by_index_static` 重複掃描所有候選詞，同時支援超過 500 個候選的深層翻頁。
+  - 避免 `chewing_plus_set_sensitive` 與 `fcitx5` 狀態同步重複刷新候選清單，並修正 `ChewingCandidateList::nextCandidate()` 的生命週期（UAF）問題。
+- **核心：改進免打聲調與精確聲調的選詞判斷邏輯**：
+  - 內附 `libchewing` 新增 `LookupStrategy::FuzzyToneless` 查詢策略：完整音節輸入優先精確匹配無聲調音節，並對額外韻母展開加上軟懲罰，同時保留簡拼縮寫（如 `ㄍㄨ ㄇㄧ ㄉ ㄏㄨ ㄉ ㄅ` → `國民大會代表`）。
+  - 輸入明確聲調（含空白鍵一聲）時自動切換為標準精確模式，不再被模糊查詢拉出無關音節的字詞。
+  - 候選清單依已輸入音節進行精確過濾、收斂單次誤送造成的動態加權偏移，並內建補入台灣常用現代詞庫（`plus-phrases-modern.txt`）。
+
 ## 6.4.1
 
 - **macOS：強化語音快捷鍵與連線穩定度**：
