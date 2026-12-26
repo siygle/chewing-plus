@@ -85,6 +85,19 @@ if [[ "$mode" == fetch ]]; then
     exit 0
 fi
 
+# Apply chewing-plus's minimal upstreamable patches to the libchewing checkout
+# idempotently (skipped if already applied).
+if [[ -d "$root/patches/libchewing" ]]; then
+    shopt -s nullglob
+    for p in "$root/patches/libchewing"/*.patch; do
+        if git -C "$src" apply --reverse --check "$p" 2>/dev/null; then
+            continue
+        fi
+        git -C "$src" apply "$p"
+    done
+    shopt -u nullglob
+fi
+
 if command -v ninja >/dev/null 2>&1; then
     gen=Ninja
 else

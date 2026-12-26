@@ -3,7 +3,7 @@
 ## Design
 
 - Branch `plus` on top of upstream [fcitx/fcitx5-chewing](https://github.com/fcitx/fcitx5-chewing) (`master` tracks upstream).
-- Uses **only the public libchewing C API**; libchewing itself is not patched.
+- Uses **only the public libchewing C API**; bundled libchewing carries only minimal, upstreamable patches under `patches/libchewing/` (currently `0001-fuzzy-toneless-exact-preference.patch`, applied automatically by `scripts/bundle-libchewing.sh` and `packaging/release/PKGBUILD.bundle`, so complete syllables in fuzzy mode prefer exact toneless matches over rime-expanded prefixes).
 - Requires libchewing **0.14** (new system data: `static_dict.bin`, `static_lm.bin`, …).
   The plugin locates system data via `static_dict.bin` first, then the old `tsi.dat`.
 - Plus code lives in `libchewing-plus-core` (`src/plus/`, no fcitx headers):

@@ -1328,14 +1328,12 @@ static void test_candidate_paging_deep_and_symbol(const char *sys) {
     tap(CHEWING_PLUS_KEY_RETURN, 0, 0);
     (void)chewing_plus_take_commit(s);
 
-    /* Open candidates for a toneless ㄧ (>1000 candidates without chars filter)
-     * by typing toneless ㄧ + ㄧ (uu ) and moving back to the first char. */
+    /* Open candidates for a lone non-standalone initial ㄍ (>500 candidates
+     * via FuzzyPartialPrefix fallback) by typing ㄍ<Space>. */
     reset();
-    type_text("uu ");
-    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
-    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    type_text("e ");
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
-    check(chewing_plus_candidate_count(s) == 10, "ㄧ page 0 has 10 candidates");
+    check(chewing_plus_candidate_count(s) == 10, "ㄍ page 0 has 10 candidates");
     if (chewing_plus_candidate_count(s) > 0) {
         snprintf(page0_first, sizeof(page0_first), "%s",
                  chewing_plus_candidate(s, 0));
@@ -1369,15 +1367,13 @@ static void test_candidate_paging_deep_and_symbol(const char *sys) {
     tap(CHEWING_PLUS_KEY_NONE, '3', 0);
     check(chewing_plus_candidate_count(s) == 0,
           "picking on page 55 closes candidate list");
-    check(strncmp(preedit(), page55_pick, strlen(page55_pick)) == 0,
+    check(strcmp(preedit(), page55_pick) == 0,
           "picking on page 55 selects the exact candidate from page 55");
 
     /* Page up from page 0 wraps to last page, then page down wraps to page 0.
      */
     reset();
-    type_text("uu ");
-    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
-    tap(CHEWING_PLUS_KEY_LEFT, 0, 0);
+    type_text("e ");
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
     tap(CHEWING_PLUS_KEY_PAGE_UP, 0, 0);
     check(chewing_plus_candidate_count(s) > 0 &&
@@ -1469,9 +1465,13 @@ static void test_exact_syllable_and_modern_phrases(const char *sys) {
     check(cand_has("一") && !cand_has("有") && !cand_has("也"),
           "toned ㄧ+Space candidates exclude non-matching rimes 有/也");
 
-    /* 5. Toneless ㄐㄧㄉㄧㄢ candidates filter out 酒店/經典/焦點/家電. */
+    /* 5. General toneless preedit prefers exact-reading phrases over
+     * rime-expanded words across everyday vocabulary (not just modern words).
+     */
     reset();
     type_text("ru2u0 ");
+    check(strcmp(preedit(), "幾點") == 0 || strcmp(preedit(), "機電") == 0,
+          "toneless ㄐㄧㄉㄧㄢ converts to 幾點/機電, not 酒店");
     tap(CHEWING_PLUS_KEY_DOWN, 0, 0);
     check((cand_has("幾點") || cand_has("機電")) && !cand_has("酒店") &&
               !cand_has("經典") && !cand_has("家電"),
@@ -1479,6 +1479,43 @@ static void test_exact_syllable_and_modern_phrases(const char *sys) {
     if (cand_has("酒店") || cand_has("經典")) {
         dump_cands();
     }
+
+    reset();
+    type_text("g2u0 ");
+    check(strcmp(preedit(), "十點") == 0 || strcmp(preedit(), "時點") == 0,
+          "toneless ㄕㄉㄧㄢ converts to 十點/時點, not 商店");
+    reset();
+    type_text("vuru ");
+    check(strcmp(preedit(), "襲擊") == 0,
+          "toneless ㄒㄧㄐㄧ converts to 襲擊, not 小姐");
+    reset();
+    type_text("rug ");
+    check(strcmp(preedit(), "即使") == 0 || strcmp(preedit(), "即時") == 0 ||
+              strcmp(preedit(), "及時") == 0,
+          "toneless ㄐㄧㄕ converts to 即使/即時, not 就是");
+    reset();
+    type_text("uru ");
+    check(strcmp(preedit(), "以及") == 0 || strcmp(preedit(), "一級") == 0,
+          "toneless ㄧㄐㄧ converts to 以及/一級, not 已經");
+    reset();
+    type_text("ug ");
+    check(strcmp(preedit(), "醫師") == 0 || strcmp(preedit(), "意識") == 0 ||
+              strcmp(preedit(), "一時") == 0,
+          "toneless ㄧㄕ converts to 醫師/意識/一時, not 也是");
+    reset();
+    type_text("5g ");
+    check(strcmp(preedit(), "只是") == 0 || strcmp(preedit(), "知識") == 0,
+          "toneless ㄓㄕ converts to 只是/知識, not 這是");
+    reset();
+    type_text("gru ");
+    check(strcmp(preedit(), "實際") == 0 || strcmp(preedit(), "世紀") == 0,
+          "toneless ㄕㄐㄧ converts to 實際/世紀, not 時間");
+    /* Partial prefix abbreviation still works when no exact phrase exists. */
+    reset();
+    type_text("ej au 2 cj 2 1 ");
+    check(strcmp(preedit(), "國民大會代表") == 0,
+          "partial prefix abbreviation ㄍㄨ ㄇㄧ ㄉ ㄏㄨ ㄉ ㄅ still yields "
+          "國民大會代表");
 
     /* 6. Toneless ㄐㄧ single-char candidates filter out 就/將/家/金. */
     reset();

@@ -1,0 +1,319 @@
+diff --git a/src/conversion/decoder.rs b/src/conversion/decoder.rs
+index eff0ec3..9a6514d 100644
+--- a/src/conversion/decoder.rs
++++ b/src/conversion/decoder.rs
+@@ -154,7 +154,7 @@ impl Decoder {
+         };
+         let manual_gain = raw_user_pref as f64 / 100.0;
+         let corr_bonus = correction_bonus(w1, w2, cost);
+-        cost - MANUAL_BOOST_FACTOR * manual_gain - corr_bonus
++        cost + w2.fuzzy_penalty - MANUAL_BOOST_FACTOR * manual_gain - corr_bonus
+     }
+ }
+ 
+@@ -328,6 +328,7 @@ mod test {
+             hist_prob: 0.0,
+             corr: CorrectionMarks::default(),
+             user_pref: None,
++            fuzzy_penalty: 0.0,
+             src: Span::default(),
+         }
+     }
+diff --git a/src/conversion/mod.rs b/src/conversion/mod.rs
+index 8680bda..fefcd87 100644
+--- a/src/conversion/mod.rs
++++ b/src/conversion/mod.rs
+@@ -133,6 +133,7 @@ pub struct Candidate {
+     pub hist_prob: f64,
+     pub corr: CorrectionMarks,
+     pub user_pref: Option<i8>,
++    pub fuzzy_penalty: f64,
+     pub src: Span,
+ }
+ 
+diff --git a/src/conversion/word_lattice.rs b/src/conversion/word_lattice.rs
+index 255b9a6..b6f6ea8 100644
+--- a/src/conversion/word_lattice.rs
++++ b/src/conversion/word_lattice.rs
+@@ -1,5 +1,7 @@
+ //! Word lattice represents many possible intepretations of the phonetic input.
+ 
++use std::collections::BTreeSet;
++
+ use bstr::ByteSlice;
+ use log::trace;
+ 
+@@ -7,9 +9,36 @@ use crate::{
+     conversion::{Candidate, Composition, Gap, Span, Symbol},
+     dictionary::{CompositeDict, LookupStrategy, StringTable},
+     user::corrections::CorrectionMarks,
+-    zhuyin::{Syllable, SyllableVec},
++    zhuyin::{Bopomofo, Syllable, SyllableVec},
+ };
+ 
++/// Penalty added in `-log10` cost space when `FuzzyPartialPrefix` expands a
++/// complete syllable (one with a medial or a standalone initial `ㄓ..ㄙ`) into
++/// an unrelated rime/medial (e.g. `ㄐㄧ` -> `ㄐㄧㄡˇ` 酒, `ㄕ` -> `ㄕㄤ` 商).
++/// Exact toneless matches incur zero penalty, while abbreviation sequences
++/// (like `ㄍㄨ ㄇㄧ ㄉ ㄏㄨ ㄉ ㄅ` -> 國民大會代表) remain reachable when no
++/// exact-reading phrase exists.
++const FUZZY_PREFIX_PENALTY: f64 = 4.0;
++
++fn is_complete_without_rime(syl: Syllable) -> bool {
++    if syl.has_tone() || syl.has_rime() {
++        return false;
++    }
++    syl.has_medial()
++        || matches!(
++            syl.initial(),
++            Some(
++                Bopomofo::ZH
++                    | Bopomofo::CH
++                    | Bopomofo::SH
++                    | Bopomofo::R
++                    | Bopomofo::Z
++                    | Bopomofo::C
++                    | Bopomofo::S
++            )
++        )
++}
++
+ /// Word lattice contains different word sequences discovered from input.
+ #[derive(Debug)]
+ pub struct Lattice {
+@@ -61,6 +90,7 @@ impl Lattice {
+                             hist_prob: f64::NEG_INFINITY,
+                             corr: CorrectionMarks::default(),
+                             user_pref: None,
++                            fuzzy_penalty: 0.0,
+                             src: Span { start, end },
+                         },
+                     });
+@@ -72,6 +102,7 @@ impl Lattice {
+                             hist_prob: f64::NEG_INFINITY,
+                             corr: CorrectionMarks::default(),
+                             user_pref: None,
++                            fuzzy_penalty: 0.0,
+                             src: Span { start, end },
+                         },
+                     });
+@@ -123,6 +154,7 @@ impl LatticeBuilder {
+                 hist_prob: f64::NEG_INFINITY,
+                 corr: CorrectionMarks::default(),
+                 user_pref: None,
++                fuzzy_penalty: 0.0,
+                 src: Span {
+                     start,
+                     end: start + 1,
+@@ -148,6 +180,7 @@ impl LatticeBuilder {
+                     hist_prob: f64::NEG_INFINITY,
+                     corr: CorrectionMarks::default(),
+                     user_pref: None,
++                    fuzzy_penalty: 0.0,
+                     src: Span { start, end },
+                 }];
+             }
+@@ -172,6 +205,24 @@ impl LatticeBuilder {
+ 
+         let span = Span { start, end };
+ 
++        if self.strategy == LookupStrategy::FuzzyPartialPrefix
++            && syllables.iter().any(|&s| is_complete_without_rime(s))
++        {
++            let exact = dict.lookup(&syllables, LookupStrategy::FuzzyToneless);
++            let exact_wids: BTreeSet<_> = exact.iter().map(|w| w.wid).collect();
++            let fuzzy = dict.lookup(&syllables, LookupStrategy::FuzzyPartialPrefix);
++            return fuzzy
++                .iter()
++                .map(|w| {
++                    let mut cand = w.to_candidate(span);
++                    if !exact_wids.contains(&w.wid) {
++                        cand.fuzzy_penalty = FUZZY_PREFIX_PENALTY;
++                    }
++                    cand
++                })
++                .collect();
++        }
++
+         dict.lookup(&syllables, self.strategy)
+             .iter()
+             .map(|w| w.to_candidate(span))
+diff --git a/src/dictionary/composite.rs b/src/dictionary/composite.rs
+index 487d1e5..8fd2424 100644
+--- a/src/dictionary/composite.rs
++++ b/src/dictionary/composite.rs
+@@ -36,6 +36,7 @@ impl CompositeEntry {
+             hist_prob: self.hist_prob,
+             corr: self.corr.clone(),
+             user_pref: self.user_pref,
++            fuzzy_penalty: 0.0,
+             src: span,
+         }
+     }
+diff --git a/src/dictionary/mod.rs b/src/dictionary/mod.rs
+index d515de9..990051f 100644
+--- a/src/dictionary/mod.rs
++++ b/src/dictionary/mod.rs
+@@ -28,6 +28,8 @@ pub enum LookupStrategy {
+     /// The native lookup strategy supported by the dictionary.
+     #[default]
+     Standard,
++    /// Match initial, medial, and rime exactly, ignoring tone when omitted.
++    FuzzyToneless,
+     /// Try to fuzzy match partial syllables using only preffix.
+     FuzzyPartialPrefix,
+ }
+diff --git a/src/dictionary/trie.rs b/src/dictionary/trie.rs
+index 984e52e..844d520 100644
+--- a/src/dictionary/trie.rs
++++ b/src/dictionary/trie.rs
+@@ -249,6 +249,16 @@ impl Trie {
+ 
+         let search_predicate = match strategy {
+             LookupStrategy::Standard => |n: u16, syl: &Syllable| n == syl.to_u16(),
++            LookupStrategy::FuzzyToneless => |n: u16, syl: &Syllable| {
++                if n == 0 {
++                    return false;
++                }
++                if syl.has_tone() {
++                    n == syl.to_u16()
++                } else {
++                    (n >> 3) == (syl.to_u16() >> 3)
++                }
++            },
+             LookupStrategy::FuzzyPartialPrefix => |n: u16, syl: &Syllable| {
+                 if n == 0 {
+                     return false;
+diff --git a/src/dictionary/trie_buf.rs b/src/dictionary/trie_buf.rs
+index adb2c42..678d594 100644
+--- a/src/dictionary/trie_buf.rs
++++ b/src/dictionary/trie_buf.rs
+@@ -247,6 +247,16 @@ impl<'a, T> Iterator for TrieIter<'a, T> {
+ pub(crate) fn syllable_matches(strategy: LookupStrategy, entry: u16, syl: &Syllable) -> bool {
+     match strategy {
+         LookupStrategy::Standard => entry == syl.to_u16(),
++        LookupStrategy::FuzzyToneless => {
++            if entry == 0 {
++                return false;
++            }
++            if syl.has_tone() {
++                entry == syl.to_u16()
++            } else {
++                (entry >> 3) == (syl.to_u16() >> 3)
++            }
++        }
+         LookupStrategy::FuzzyPartialPrefix => {
+             if entry == 0 {
+                 return false;
+diff --git a/src/editor/mod.rs b/src/editor/mod.rs
+index c6e9595..60fedfd 100644
+--- a/src/editor/mod.rs
++++ b/src/editor/mod.rs
+@@ -1742,7 +1742,9 @@ impl State for EnteringSyllable {
+                     ConversionEngineKind::FuzzyChewingEngine => LookupStrategy::FuzzyPartialPrefix,
+                 };
+                 let key_behavior = match lookup_strategy {
+-                    LookupStrategy::FuzzyPartialPrefix => shared.syl.fuzzy_key_press(ev),
++                    LookupStrategy::FuzzyPartialPrefix | LookupStrategy::FuzzyToneless => {
++                        shared.syl.fuzzy_key_press(ev)
++                    }
+                     LookupStrategy::Standard => shared.syl.key_press(ev),
+                 };
+                 match key_behavior {
+diff --git a/src/editor/selection/phrase.rs b/src/editor/selection/phrase.rs
+index 4689c6c..89ced59 100644
+--- a/src/editor/selection/phrase.rs
++++ b/src/editor/selection/phrase.rs
+@@ -6,9 +6,26 @@ use crate::{
+     conversion::{Composition, DecoderCtx, Gap},
+     dictionary::{CompositeDict, LookupStrategy, WordId},
+     editor::{ConversionEngineKind, EditorError, SharedState},
+-    zhuyin::{Syllable, SyllableVec},
++    zhuyin::{Bopomofo, Syllable, SyllableVec},
+ };
+ 
++fn is_complete_syllable(syl: Syllable) -> bool {
++    syl.has_medial()
++        || syl.has_rime()
++        || matches!(
++            syl.initial(),
++            Some(
++                Bopomofo::ZH
++                    | Bopomofo::CH
++                    | Bopomofo::SH
++                    | Bopomofo::R
++                    | Bopomofo::Z
++                    | Bopomofo::C
++                    | Bopomofo::S
++            )
++        )
++}
++
+ #[derive(Debug)]
+ pub(crate) struct PhraseSelector {
+     begin: usize,
+@@ -242,9 +259,21 @@ impl PhraseSelector {
+             .iter()
+             .map(|s| s.to_syllable().unwrap_or_default())
+             .collect();
++        let effective_strategy = if self.lookup_strategy == LookupStrategy::FuzzyPartialPrefix
++            && syllables.iter().all(|&s| is_complete_syllable(s))
++        {
++            let exact = editor.dict.lookup(&syllables, LookupStrategy::FuzzyToneless);
++            if !exact.is_empty() {
++                LookupStrategy::FuzzyToneless
++            } else {
++                LookupStrategy::FuzzyPartialPrefix
++            }
++        } else {
++            self.lookup_strategy
++        };
+         let mut candidates = editor
+             .dict
+-            .lookup(&syllables, self.lookup_strategy)
++            .lookup(&syllables, effective_strategy)
+             .into_iter()
+             .collect::<Vec<_>>();
+         if self.end - self.begin == 1 {
+@@ -252,7 +281,7 @@ impl PhraseSelector {
+                 .syl
+                 .alt_syllables(self.com.symbol(self.begin).unwrap().to_syllable().unwrap());
+             for &syl in alt {
+-                candidates.extend(editor.dict.lookup(&[syl], self.lookup_strategy).into_iter())
++                candidates.extend(editor.dict.lookup(&[syl], effective_strategy).into_iter())
+             }
+         }
+         if editor.options.sort_candidates_by_frequency {
+@@ -264,7 +293,18 @@ impl PhraseSelector {
+                     .iter()
+                     .map(|s| s.to_syllable().unwrap_or_default())
+                     .collect();
+-                prevs.extend(editor.dict.lookup(&syllables, self.lookup_strategy))
++                if self.lookup_strategy == LookupStrategy::FuzzyPartialPrefix
++                    && syllables.iter().all(|&s| is_complete_syllable(s))
++                {
++                    let exact = editor.dict.lookup(&syllables, LookupStrategy::FuzzyToneless);
++                    if !exact.is_empty() {
++                        prevs.extend(exact);
++                    } else {
++                        prevs.extend(editor.dict.lookup(&syllables, self.lookup_strategy));
++                    }
++                } else {
++                    prevs.extend(editor.dict.lookup(&syllables, self.lookup_strategy));
++                }
+             }
+             candidates = editor.decoder.rank(
+                 DecoderCtx {
+diff --git a/src/user/history.rs b/src/user/history.rs
+index 0bbe0db..e05ab2b 100644
+--- a/src/user/history.rs
++++ b/src/user/history.rs
+@@ -597,7 +597,7 @@ impl UserHistory {
+                 .get(syllables)
+                 .map(|entries| entries.iter().map(score).collect())
+                 .unwrap_or_default(),
+-            LookupStrategy::FuzzyPartialPrefix => self
++            LookupStrategy::FuzzyToneless | LookupStrategy::FuzzyPartialPrefix => self
+                 .unigrams
+                 .lookup(syllables, strategy)
+                 .into_iter()

@@ -268,6 +268,15 @@ bool MatchesSyllables(const chewing_plus::PhraseIndex &chars,
     return pos == cand.size();
 }
 
+bool IsIncompleteInitial(std::string_view zuin) {
+    // ㄅ..ㄒ (U+3105..U+3112: E3 84 85..92) cannot stand alone as a complete
+    // Mandarin syllable without a medial or rime.
+    return zuin.size() == 3 && static_cast<unsigned char>(zuin[0]) == 0xE3 &&
+           static_cast<unsigned char>(zuin[1]) == 0x84 &&
+           static_cast<unsigned char>(zuin[2]) >= 0x85 &&
+           static_cast<unsigned char>(zuin[2]) <= 0x92;
+}
+
 struct Candidate {
     std::string text;
     std::string label;
@@ -1391,6 +1400,13 @@ struct Session {
         if (isSpace && shift && !ctrl) {
             chewing_handle_ShiftSpace(c);
         } else if (isSpace) {
+            if (fuzzyEnabled && !bufferHasToneless && !hadCandidates &&
+                IsIncompleteInitial(ZuinOf(c))) {
+                // Incomplete initial + Space (e.g. ㄍ<Space>, ㄉ<Space>):
+                // Standard clears invalid readings, so switch to Fuzzy first.
+                setEngineFuzzy(true);
+                bufferHasToneless = true;
+            }
             chewing_handle_Space(c);
         } else if (ev.key == CHEWING_PLUS_KEY_TAB) {
             chewing_handle_Tab(c);
@@ -2481,8 +2497,8 @@ char **chewing_plus_user_phrases(chewing_plus_session *session, size_t *count) {
     if (candidates.size() > kMaxVoicePhrases) {
         candidates.resize(kMaxVoicePhrases);
     }
-    char **list =
-        static_cast<char **>(std::calloc(candidates.size() + 1, sizeof(char *)));
+    char **list = static_cast<char **>(
+        std::calloc(candidates.size() + 1, sizeof(char *)));
     if (!list) {
         return nullptr;
     }

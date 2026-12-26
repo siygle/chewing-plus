@@ -27,6 +27,12 @@ constexpr double kFreqHalfLifeDays = 30.0;
 constexpr double kRecencyHalfLifeDays = 7.0;
 constexpr double kFreqWeight = 4.0;
 constexpr double kRecencyWeight = 4.0;
+// Candidate-list frecency boost: gentler than suggestion ranking, and requires
+// at least 1 intentional manual pick (weight 2.0) or 2+ commits so a single
+// accidental commit (weight 1.0) never hijacks the top candidate.
+constexpr double kCandBoostMinCount = 1.5;
+constexpr double kCandFreqWeight = 2.0;
+constexpr double kCandRecencyWeight = 2.0;
 // Baseline score for a libchewing user-dict phrase not in the static table
 // (~log2(256)), so it surfaces cleanly before being picked.
 constexpr double kUserDictBaseline = 8.0;
@@ -381,7 +387,7 @@ double UserHistory::boost(Kind kind, std::string_view text,
     }
     const Entry &e = it->second;
     const double effCount = decayCount(e.count, e.lastUsedSec, nowSec);
-    if (effCount <= 0.01) {
+    if (effCount < kCandBoostMinCount) {
         return 0.0;
     }
     double recency = 0.0;
@@ -392,7 +398,8 @@ double UserHistory::boost(Kind kind, std::string_view text,
                 : 0.0;
         recency = std::exp2(-dtDays / kRecencyHalfLifeDays);
     }
-    return kFreqWeight * std::log2(1.0 + effCount) + kRecencyWeight * recency;
+    return kCandFreqWeight * std::log2(1.0 + effCount) +
+           kCandRecencyWeight * recency;
 }
 
 std::vector<UserHistory::ExtraItem>
